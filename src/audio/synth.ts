@@ -97,6 +97,7 @@ export class SineSynth implements SynthEngine {
   }
 
   setVolume(volume: number): void {
+    if (!Number.isFinite(volume)) return;
     const clamped = Math.max(0, Math.min(1, volume));
     this.volume = clamped;
     if (this.ctx && this.masterGain) {
@@ -155,8 +156,11 @@ export class SineSynth implements SynthEngine {
       gain.connect(this.masterGain);
 
       let stopped = false;
+      let cleanedUp = false;
       const cleanup = () => {
         this.activeVoices.delete(voice);
+        if (cleanedUp) return;
+        cleanedUp = true;
         try {
           osc.disconnect();
           gain.disconnect();
@@ -171,16 +175,28 @@ export class SineSynth implements SynthEngine {
         stop: (fadeSec = AUDITION_FADE_SEC) => {
           if (stopped) return;
           stopped = true;
+          this.activeVoices.delete(voice);
           const now = ctx.currentTime;
-          try {
-            gain.gain.cancelScheduledValues(now);
-            gain.gain.setValueAtTime(Math.max(MIN_GAIN, gain.gain.value), now);
-            gain.gain.linearRampToValueAtTime(MIN_GAIN, now + fadeSec);
-            osc.stop(now + fadeSec + 0.01);
-          } catch {
-            // Oscillator may have already ended
+          if (now < safeStart) {
+            try {
+              gain.gain.cancelScheduledValues(now);
+              gain.gain.setValueAtTime(MIN_GAIN, now);
+              osc.stop(now);
+            } catch {
+              // Oscillator may have already ended
+            }
+            cleanup();
+          } else {
+            try {
+              gain.gain.cancelScheduledValues(now);
+              gain.gain.setValueAtTime(Math.max(MIN_GAIN, gain.gain.value), now);
+              gain.gain.linearRampToValueAtTime(MIN_GAIN, now + fadeSec);
+              osc.stop(now + fadeSec + 0.01);
+            } catch {
+              // Oscillator may have already ended
+              cleanup();
+            }
           }
-          cleanup();
         },
       };
 

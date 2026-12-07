@@ -74,10 +74,17 @@ function createMockAudioContext() {
 describe('SineSynth', () => {
   it('initializes lazily, resumes suspended context, and creates pure sine oscillators with polyphony scaling', async () => {
     const mock = createMockAudioContext();
-    const synth = new SineSynth(() => mock.ctx as unknown as AudioContext);
+    const createContext = vi.fn(() => mock.ctx as unknown as AudioContext);
+    const synth = new SineSynth(createContext);
+
+    expect(createContext).not.toHaveBeenCalled();
 
     expect(await synth.ensureReady()).toBe(true);
+    expect(createContext).toHaveBeenCalledTimes(1);
     expect(mock.ctx.resume).toHaveBeenCalledTimes(1);
+    expect(mock.compressor.threshold.value).toBe(-12);
+    expect(mock.compressor.knee.value).toBe(18);
+    expect(mock.compressor.ratio.value).toBe(6);
 
     synth.playAudition([60, 64, 67, 71], 0.9);
     expect(mock.oscillators).toHaveLength(4);
@@ -101,13 +108,47 @@ describe('SineSynth', () => {
 
     synth.playAudition([60, 64, 67]);
     const firstOsc = mock.oscillators[0];
+    const firstVoiceGain = mock.gains[1];
 
     synth.playAudition([62, 65, 69]);
     expect(firstOsc.stop).toHaveBeenCalled();
+    expect(firstOsc.stop.mock.calls.at(-1)?.[0]).toBeCloseTo(1.05, 5);
+    expect(firstOsc.disconnect).not.toHaveBeenCalled();
+    expect(firstVoiceGain.disconnect).not.toHaveBeenCalled();
 
+    firstOsc.onended?.();
+    expect(firstOsc.disconnect).toHaveBeenCalledTimes(1);
+    expect(firstVoiceGain.disconnect).toHaveBeenCalledTimes(1);
+
+    const oscStartIdx = mock.oscillators.length;
+    const gainStartIdx = mock.gains.length;
     const handle = synth.scheduleChord([60, 64], 2.0, 1.0);
+    const scheduledOscs = mock.oscillators.slice(oscStartIdx);
+    const scheduledGains = mock.gains.slice(gainStartIdx);
+
     handle.cancel();
-    expect(mock.oscillators[mock.oscillators.length - 1].stop).toHaveBeenCalled();
+    for (let i = 0; i < scheduledOscs.length; i++) {
+      expect(scheduledOscs[i].stop).toHaveBeenLastCalledWith(1.0);
+      expect(scheduledOscs[i].disconnect).toHaveBeenCalledTimes(1);
+      expect(scheduledGains[i].disconnect).toHaveBeenCalledTimes(1);
+    }
+  });
+
+  it('ignores non-finite volume values and clamps finite values', async () => {
+    const mock = createMockAudioContext();
+    const synth = new SineSynth(() => mock.ctx as unknown as AudioContext);
+    await synth.ensureReady();
+
+    const masterGain = mock.gains[0];
+    synth.setVolume(Number.NaN);
+    synth.setVolume(Number.POSITIVE_INFINITY);
+    synth.setVolume(Number.NEGATIVE_INFINITY);
+    expect(masterGain.gain.setValueAtTime).not.toHaveBeenCalled();
+
+    synth.setVolume(1.5);
+    expect(masterGain.gain.setValueAtTime).toHaveBeenLastCalledWith(1, 1.0);
+    synth.setVolume(-0.2);
+    expect(masterGain.gain.setValueAtTime).toHaveBeenLastCalledWith(0, 1.0);
   });
 
   it('degrades gracefully when AudioContext is unavailable', async () => {
