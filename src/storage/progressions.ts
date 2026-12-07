@@ -30,6 +30,13 @@ interface HashPayloadV1 {
 
 const DEFAULT_LATTICE = buildTonnetzLattice();
 
+let idCounter = 0;
+
+function makeId(prefix: string): string {
+  idCounter += 1;
+  return `${prefix}-${Date.now().toString(36)}-${idCounter.toString(36)}`;
+}
+
 function isValidBeatCount(value: unknown): value is BeatCount {
   return value === 1 || value === 2 || value === 4;
 }
@@ -206,7 +213,7 @@ export function decodeProgressionHash(
 
     return {
       progression: {
-        id: `shared-${Date.now()}`,
+        id: makeId('shared'),
         name: parsed.n.trim().slice(0, 80) || 'Shared Progression',
         bpm: Math.round(parsed.b),
         octave: parsed.o,
@@ -223,10 +230,19 @@ export function decodeProgressionHash(
 export function loadSavedProgressions(
   lattice: TonnetzLattice = DEFAULT_LATTICE
 ): { progressions: Progression[]; error: string | null } {
+  let raw: string | null;
   try {
-    const raw = window.localStorage.getItem(STORAGE_KEY);
-    if (!raw) return { progressions: [], error: null };
+    if (!window.localStorage) {
+      return { progressions: [], error: 'Browser storage is unavailable.' };
+    }
+    raw = window.localStorage.getItem(STORAGE_KEY);
+  } catch {
+    return { progressions: [], error: 'Browser storage is unavailable.' };
+  }
 
+  if (!raw) return { progressions: [], error: null };
+
+  try {
     const parsed = JSON.parse(raw) as Partial<StoredSchemaV1>;
     if (!parsed || parsed.version !== 1 || !Array.isArray(parsed.progressions)) {
       return {
@@ -263,8 +279,12 @@ export function saveProgression(
   progression: Progression,
   lattice: TonnetzLattice = DEFAULT_LATTICE
 ): { progressions: Progression[]; saved: Progression; error: string | null } {
-  const { progressions: existing } = loadSavedProgressions(lattice);
-  const id = progression.isPreset || !progression.id ? `saved-${Date.now()}` : progression.id;
+  const { progressions: existing, error: loadError } = loadSavedProgressions(lattice);
+  if (loadError) {
+    return { progressions: existing, saved: progression, error: loadError };
+  }
+
+  const id = progression.isPreset || !progression.id ? makeId('saved') : progression.id;
   const saved: Progression = {
     id,
     name: progression.name.trim().slice(0, 80) || 'Untitled Progression',
@@ -281,15 +301,25 @@ export function saveProgression(
   const idx = existing.findIndex((p) => p.id === id);
   const next = idx >= 0 ? existing.map((p, i) => (i === idx ? saved : p)) : [saved, ...existing];
   const error = writeSavedProgressions(next);
-  return { progressions: next, saved, error };
+  if (error) {
+    return { progressions: existing, saved: progression, error };
+  }
+  return { progressions: next, saved, error: null };
 }
 
 export function deleteSavedProgression(
   id: string,
   lattice: TonnetzLattice = DEFAULT_LATTICE
 ): { progressions: Progression[]; error: string | null } {
-  const { progressions: existing } = loadSavedProgressions(lattice);
+  const { progressions: existing, error: loadError } = loadSavedProgressions(lattice);
+  if (loadError) {
+    return { progressions: existing, error: loadError };
+  }
+
   const next = existing.filter((p) => p.id !== id);
   const error = writeSavedProgressions(next);
-  return { progressions: next, error };
+  if (error) {
+    return { progressions: existing, error };
+  }
+  return { progressions: next, error: null };
 }

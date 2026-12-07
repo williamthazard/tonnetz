@@ -1,4 +1,4 @@
-import { beforeEach, describe, expect, it } from 'vitest';
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { STARTER_PRESETS } from '../music/presets';
 import {
   STORAGE_KEY,
@@ -43,6 +43,10 @@ describe('progressions storage and URL hash codec', () => {
       });
     }
     window.localStorage.clear();
+  });
+
+  afterEach(() => {
+    vi.restoreAllMocks();
   });
 
   it('round-trips a progression through compact base64url hash including unicode names', () => {
@@ -109,5 +113,93 @@ describe('progressions storage and URL hash codec', () => {
     const result = loadSavedProgressions();
     expect(result.progressions).toEqual([]);
     expect(result.error).toMatch(/corrupted/i);
+  });
+
+  it('rejects out-of-range coordinates and invalid beat durations in URL hashes', () => {
+    const outOfRangePayload = btoa(
+      JSON.stringify({ v: 1, n: 'OutOfRange', b: 100, o: 0, s: [{ t: [[99, 99, 'M']], n: [], d: 2 }] })
+    );
+    const outOfRange = decodeProgressionHash(`#p=${outOfRangePayload}`);
+    expect(outOfRange.progression).toBeNull();
+    expect(outOfRange.error).toMatch(/out-of-range/i);
+
+    const invalidBeatPayload = btoa(
+      JSON.stringify({ v: 1, n: 'BadBeats', b: 100, o: 0, s: [{ t: [[0, 0, 'M']], n: [], d: 3 }] })
+    );
+    const invalidBeat = decodeProgressionHash(`#p=${invalidBeatPayload}`);
+    expect(invalidBeat.progression).toBeNull();
+    expect(invalidBeat.error).toMatch(/invalid steps/i);
+  });
+
+  it('preserves corrupted localStorage contents without overwriting on save or delete', () => {
+    const rawCorrupt = '{corrupt json';
+    window.localStorage.setItem(STORAGE_KEY, rawCorrupt);
+
+    const candidate = {
+      ...STARTER_PRESETS[0],
+      id: 'user-corrupt-test',
+      isPreset: false,
+    };
+    const saveResult = saveProgression(candidate);
+    expect(saveResult.progressions).toEqual([]);
+    expect(saveResult.saved).toEqual(candidate);
+    expect(saveResult.error).toMatch(/corrupted/i);
+    expect(window.localStorage.getItem(STORAGE_KEY)).toBe(rawCorrupt);
+
+    const deleteResult = deleteSavedProgression('user-corrupt-test');
+    expect(deleteResult.progressions).toEqual([]);
+    expect(deleteResult.error).toMatch(/corrupted/i);
+    expect(window.localStorage.getItem(STORAGE_KEY)).toBe(rawCorrupt);
+  });
+
+  it('keeps existing progressions when localStorage.setItem throws on save or delete', () => {
+    const initial = saveProgression({
+      ...STARTER_PRESETS[0],
+      id: 'existing-1',
+      name: 'Existing Loop',
+      isPreset: false,
+    });
+    expect(initial.error).toBeNull();
+    expect(initial.progressions).toHaveLength(1);
+
+    vi.spyOn(window.localStorage, 'setItem').mockImplementation(() => {
+      throw new DOMException('Quota exceeded', 'QuotaExceededError');
+    });
+
+    const newCandidate = {
+      ...STARTER_PRESETS[1],
+      id: 'new-2',
+      name: 'Should Not Persist',
+      isPreset: false,
+    };
+    const saveResult = saveProgression(newCandidate);
+    expect(saveResult.error).toBe('Could not save progression to browser storage.');
+    expect(saveResult.progressions).toEqual(initial.progressions);
+    expect(saveResult.saved).toEqual(newCandidate);
+
+    const deleteResult = deleteSavedProgression('existing-1');
+    expect(deleteResult.error).toBe('Could not save progression to browser storage.');
+    expect(deleteResult.progressions).toEqual(initial.progressions);
+  });
+
+  it('distinguishes storage access errors from corrupted JSON in loadSavedProgressions', () => {
+    vi.spyOn(window.localStorage, 'getItem').mockImplementation(() => {
+      throw new DOMException('Storage access denied', 'SecurityError');
+    });
+
+    const result = loadSavedProgressions();
+    expect(result.progressions).toEqual([]);
+    expect(result.error).toBe('Browser storage is unavailable.');
+  });
+
+  it('assigns distinct IDs when saving multiple presets rapidly in succession', () => {
+    const first = saveProgression(STARTER_PRESETS[0]);
+    const second = saveProgression(STARTER_PRESETS[1]);
+
+    expect(first.error).toBeNull();
+    expect(second.error).toBeNull();
+    expect(first.saved.id).not.toBe(second.saved.id);
+    expect(second.progressions).toHaveLength(2);
+    expect(loadSavedProgressions().progressions).toHaveLength(2);
   });
 });
