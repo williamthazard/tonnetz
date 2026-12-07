@@ -31,10 +31,10 @@ Users can click triangles (major/minor triads) or vertices (individual notes) to
 - SVG coordinates (spacing `S = 96`):
   - `x(u, v) = (u + 0.5 * v) * S`
   - `y(u, v) = (-v * (Math.sqrt(3) / 2)) * S`
-- Rectangular viewport window: rows `v ∈ {-2, -1, 0, 1, 2}` and all integer `u` where `u + 0.5 * v ∈ [-3.5, 3.5]`. This produces **37 nodes** and **50 complete, unbroken triangles** (26 upward Major, 24 downward Minor), covering all 12 pitch classes and all 24 major/minor triads with C Major at the center. (Only triangles whose three vertices all lie inside the window are rendered.)
+- Rectangular viewport window: rows `v ∈ {-2, -1, 0, 1, 2}` and all integer `u` where `u + 0.5 * v ∈ [-3.5, 3.5]`. This produces **37 nodes** and **52 complete, unbroken triangles** (26 upward Major, 26 downward Minor), covering all 12 pitch classes and all 24 major/minor triads with C Major at the center. (Only triangles whose three vertices all lie inside the window are rendered.)
 - Triangle definitions:
   - **Upward Major (`quality: 'M'`, id `t:${u},${v}:M`):** vertices `(u, v)` (root), `(u+1, v)` (5th), `(u, v+1)` (major 3rd).
-  - **Downward Minor (`quality: 'm'`, id `t:${u},${v}:m`):** vertices `(u, v+1)` (root), `(u+1, v+1)` (5th), `(u+1, v)` (minor 3rd).
+  - **Downward Minor (`quality: 'm'`, id `t:${u},${v}:m`):** vertices `(u, v)` (root), `(u+1, v)` (5th), `(u+1, v-1)` (minor 3rd).
   - **Node (`id: n:${u},${v}`):** single pitch class at `(u, v)`.
 
 ### 3.2 Voicing (`src/music/tonnetz.ts`)
@@ -132,7 +132,7 @@ Four built-in read-only presets demonstrating both triads and paired-triangle ex
 ## 7. Testing & Deployment
 
 - **Unit Tests (Vitest):**
-  - `tonnetz.test.ts`: axial pitch-class calculation, 37-node / 50-triangle lattice completeness (all 24 triads present), MIDI voicing range & deduplication.
+  - `tonnetz.test.ts`: axial pitch-class calculation, 37-node / 52-triangle lattice completeness (all 24 triads present), MIDI voicing range & deduplication.
   - `chords.test.ts`: single notes, dyads, triads, paired-triangle 7th/9th chords (`Cmaj7`, `Cm7`, `Am7`/`C6` root preference, `C7`, `Cmaj9`, `m7b5`, `dim7`, `add9`), unknown cluster fallback.
   - `progressions.test.ts`: `localStorage` save/load/delete, corrupted JSON fallback, URL hash encode/decode round-trip, malformed hash rejection.
   - `synth.test.ts` & `scheduler.test.ts`: mocked `AudioContext` verifying sine oscillator creation, polyphony gain scaling, lookahead timing, loop wrap-around, and clean Stop cancellation.
