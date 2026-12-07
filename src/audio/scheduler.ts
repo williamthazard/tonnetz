@@ -62,6 +62,7 @@ export class ProgressionScheduler {
     if (steps.length === 0) return;
 
     this.runId += 1;
+    const startRun = this.runId;
     this.steps = [...steps];
     this.config = { ...config };
     this.callbacks = callbacks;
@@ -74,7 +75,9 @@ export class ProgressionScheduler {
     this.nextNoteTime = this.synth.getCurrentTime() + START_LEAD_SEC;
 
     this.tick();
-    this.timerId = setInterval(() => this.tick(), TICK_MS);
+    if (this.runId === startRun) {
+      this.timerId = setInterval(() => this.tick(), TICK_MS);
+    }
   }
 
   stop(notify = true): void {
@@ -85,6 +88,7 @@ export class ProgressionScheduler {
     }
 
     const wasRunning = this.running;
+    const callbacks = this.callbacks;
     this.running = false;
     this.visualQueue = [];
     this.sequenceEndTime = null;
@@ -95,12 +99,16 @@ export class ProgressionScheduler {
     this.scheduledHandles = [];
     if (wasRunning) {
       this.synth.stopAll();
+      this.callbacks = null;
     }
 
-    if (notify && wasRunning && this.callbacks) {
+    if (notify && wasRunning && callbacks) {
       this.activeVisualIndex = null;
-      this.callbacks.onStepChange(null);
-      this.callbacks.onStop();
+      const stopRun = this.runId;
+      callbacks.onStepChange(null);
+      if (this.runId === stopRun) {
+        callbacks.onStop();
+      }
     }
   }
 
@@ -113,6 +121,7 @@ export class ProgressionScheduler {
 
     if (this.sequenceEndTime === null && this.nextNoteTime < now - LOOKAHEAD_SEC) {
       this.nextNoteTime = now + START_LEAD_SEC;
+      this.visualQueue = [];
     }
 
     while (

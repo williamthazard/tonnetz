@@ -226,4 +226,35 @@ describe('ProgressionScheduler', () => {
     expect(scheduler.isRunning()).toBe(false);
     expect(onStop).toHaveBeenCalledTimes(1);
   });
+
+  it('does not leave an active interval when stop() is called synchronously inside onStepChange(0)', () => {
+    const fake = createFakeSynth();
+    const scheduler = new ProgressionScheduler(fake.synth);
+    const onStop = vi.fn();
+
+    scheduler.start(
+      TWO_STEPS,
+      { bpm: 120, loop: true, octave: 0 },
+      {
+        onStepChange: (index) => {
+          if (index === 0) {
+            scheduler.stop();
+          }
+        },
+        onStop,
+      }
+    );
+
+    expect(scheduler.isRunning()).toBe(false);
+    expect(onStop).toHaveBeenCalledTimes(1);
+    const scheduledCountAtStop = fake.scheduled.length;
+
+    fake.setTime(0.45);
+    vi.advanceTimersByTime(100);
+    fake.setTime(1.5);
+    vi.advanceTimersByTime(100);
+
+    expect(fake.scheduled).toHaveLength(scheduledCountAtStop);
+    expect(onStop).toHaveBeenCalledTimes(1);
+  });
 });
