@@ -1,4 +1,4 @@
-import { useCallback, useReducer } from 'react';
+import { useCallback, useReducer, useRef } from 'react';
 import { STARTER_PRESETS, cloneProgression } from '../music/presets';
 import { targetKey } from '../music/tonnetz';
 import type {
@@ -54,6 +54,11 @@ export type StudioAction =
   | { type: 'DELETE_SAVED'; id: string }
   | { type: 'SET_NOTICE'; notice: string | null };
 
+export type StudioReducerAction =
+  | Exclude<StudioAction, { type: 'SAVE_CURRENT' } | { type: 'DELETE_SAVED' }>
+  | { type: 'APPLY_SAVE_RESULT'; progressions: Progression[]; saved: Progression; error: string | null }
+  | { type: 'APPLY_DELETE_RESULT'; id: string; progressions: Progression[]; error: string | null };
+
 let idCounter = 0;
 
 function makeId(prefix: string): string {
@@ -94,7 +99,7 @@ export function createInitialState(initialHash?: string): StudioState {
   };
 }
 
-export function studioReducer(state: StudioState, action: StudioAction): StudioState {
+export function studioReducer(state: StudioState, action: StudioReducerAction): StudioState {
   switch (action.type) {
     case 'REPLACE_SELECTION':
       return { ...state, selection: [{ ...action.target }] };
@@ -308,31 +313,32 @@ export function studioReducer(state: StudioState, action: StudioAction): StudioS
         notice: null,
       };
 
-    case 'SAVE_CURRENT': {
-      const result = saveProgression(state.progression);
+    case 'APPLY_SAVE_RESULT': {
       return {
         ...state,
-        progression: result.saved,
-        savedProgressions: result.progressions,
-        notice: result.error ?? `Saved "${result.saved.name}".`,
+        progression: action.error ? state.progression : action.saved,
+        savedProgressions: action.progressions,
+        notice: action.error ?? `Saved "${action.saved.name}".`,
       };
     }
 
-    case 'DELETE_SAVED': {
-      const result = deleteSavedProgression(action.id);
-      if (result.error) {
+    case 'APPLY_DELETE_RESULT': {
+      if (action.error) {
         return {
           ...state,
-          savedProgressions: result.progressions,
-          notice: result.error,
+          savedProgressions: action.progressions,
+          notice: action.error,
         };
       }
       const deletingCurrent = state.progression.id === action.id;
       const fallback = defaultPresetProgression();
       return {
         ...state,
-        savedProgressions: result.progressions,
+        savedProgressions: action.progressions,
         progression: deletingCurrent ? fallback : state.progression,
+        selection: deletingCurrent
+          ? fallback.steps[0]?.targets.map((t) => ({ ...t })) ?? []
+          : state.selection,
         isPlaying: deletingCurrent ? false : state.isPlaying,
         playingStepIndex: deletingCurrent ? null : state.playingStepIndex,
         notice: 'Deleted saved progression.',
@@ -348,7 +354,41 @@ export function studioReducer(state: StudioState, action: StudioAction): StudioS
 }
 
 export function useStudioState() {
-  const [state, dispatch] = useReducer(studioReducer, undefined, () => createInitialState());
-  const clearNotice = useCallback(() => dispatch({ type: 'SET_NOTICE', notice: null }), []);
+  const [state, rawDispatch] = useReducer(studioReducer, undefined, () => createInitialState());
+  const stateRef = useRef(state);
+  stateRef.current = state;
+
+  const dispatch = useCallback((action: StudioAction) => {
+    if (action.type === 'SAVE_CURRENT') {
+      const result = saveProgression(stateRef.current.progression);
+      const pureAction: StudioReducerAction = {
+        type: 'APPLY_SAVE_RESULT',
+        progressions: result.progressions,
+        saved: result.saved,
+        error: result.error,
+      };
+      stateRef.current = studioReducer(stateRef.current, pureAction);
+      rawDispatch(pureAction);
+      return;
+    }
+
+    if (action.type === 'DELETE_SAVED') {
+      const result = deleteSavedProgression(action.id);
+      const pureAction: StudioReducerAction = {
+        type: 'APPLY_DELETE_RESULT',
+        id: action.id,
+        progressions: result.progressions,
+        error: result.error,
+      };
+      stateRef.current = studioReducer(stateRef.current, pureAction);
+      rawDispatch(pureAction);
+      return;
+    }
+
+    stateRef.current = studioReducer(stateRef.current, action);
+    rawDispatch(action);
+  }, []);
+
+  const clearNotice = useCallback(() => dispatch({ type: 'SET_NOTICE', notice: null }), [dispatch]);
   return { state, dispatch, clearNotice };
 }

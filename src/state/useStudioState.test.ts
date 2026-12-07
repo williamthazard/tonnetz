@@ -1,7 +1,8 @@
+import { StrictMode } from 'react';
 import { act, renderHook } from '@testing-library/react';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { STARTER_PRESETS } from '../music/presets';
-import { encodeProgressionHash } from '../storage/progressions';
+import { STORAGE_KEY, encodeProgressionHash } from '../storage/progressions';
 import { createInitialState, studioReducer, useStudioState } from './useStudioState';
 
 function createMemoryStorage(): Storage {
@@ -28,22 +29,26 @@ function createMemoryStorage(): Storage {
   };
 }
 
+function ensureCleanStorage() {
+  if (!window.localStorage) {
+    Object.defineProperty(window, 'localStorage', {
+      configurable: true,
+      writable: true,
+      value: createMemoryStorage(),
+    });
+  }
+  window.localStorage.clear();
+}
+
+beforeEach(() => {
+  ensureCleanStorage();
+});
+
+afterEach(() => {
+  vi.restoreAllMocks();
+});
+
 describe('studioReducer', () => {
-  beforeEach(() => {
-    if (!window.localStorage) {
-      Object.defineProperty(window, 'localStorage', {
-        configurable: true,
-        writable: true,
-        value: createMemoryStorage(),
-      });
-    }
-    window.localStorage.clear();
-  });
-
-  afterEach(() => {
-    vi.restoreAllMocks();
-  });
-
   it('loads default starter preset or valid URL hash on initialization', () => {
     const defaultState = createInitialState('');
     expect(defaultState.progression.name).toBe(STARTER_PRESETS[0].name);
@@ -103,7 +108,7 @@ describe('studioReducer', () => {
     expect(state.progression.steps).toHaveLength(initialLen);
   });
 
-  it('handles step edge cases: duplicate, quick-add, bounds, empty selection, and removing playing steps', () => {
+  it('handles step edge cases: duplicate, quick-add, bounds, empty selection, and playback index tracking', () => {
     let state = createInitialState('');
     state = studioReducer(state, { type: 'CLEAR_SELECTION' });
     const countBefore = state.progression.steps.length;
@@ -132,11 +137,39 @@ describe('studioReducer', () => {
       })
     ).toBe(beforeMove);
 
+    // DUPLICATE_STEP before playingStepIndex increments playingStepIndex; on playingStepIndex keeps it
+    state = studioReducer(state, { type: 'SET_PLAYING', isPlaying: true, stepIndex: 2 });
+    state = studioReducer(state, { type: 'DUPLICATE_STEP', stepId: state.progression.steps[0].id });
+    expect(state.playingStepIndex).toBe(3);
+    state = studioReducer(state, { type: 'DUPLICATE_STEP', stepId: state.progression.steps[3].id });
+    expect(state.playingStepIndex).toBe(3);
+
+    // MOVE_STEP moving the playing step and moving a neighbor past the playing step
+    state = studioReducer(state, { type: 'MOVE_STEP', index: 3, direction: -1 });
+    expect(state.playingStepIndex).toBe(2);
+    state = studioReducer(state, { type: 'MOVE_STEP', index: 1, direction: 1 });
+    expect(state.playingStepIndex).toBe(1);
+
     // Removing step before playingStepIndex shifts playingStepIndex down
     state = studioReducer(state, { type: 'SET_PLAYING', isPlaying: true, stepIndex: 2 });
     state = studioReducer(state, { type: 'REMOVE_STEP', stepId: state.progression.steps[0].id });
     expect(state.isPlaying).toBe(true);
     expect(state.playingStepIndex).toBe(1);
+
+    // Removing the currently playing middle step keeps index aligned on next step
+    state = studioReducer(state, { type: 'REMOVE_STEP', stepId: state.progression.steps[1].id });
+    expect(state.isPlaying).toBe(true);
+    expect(state.playingStepIndex).toBe(1);
+
+    // Removing the currently playing last step (with >1 steps) clamps to new last index
+    const lastIdx = state.progression.steps.length - 1;
+    state = studioReducer(state, { type: 'SET_PLAYING', isPlaying: true, stepIndex: lastIdx });
+    state = studioReducer(state, {
+      type: 'REMOVE_STEP',
+      stepId: state.progression.steps[lastIdx].id,
+    });
+    expect(state.isPlaying).toBe(true);
+    expect(state.playingStepIndex).toBe(lastIdx - 1);
 
     // Removing the last remaining step stops playback
     while (state.progression.steps.length > 1) {
@@ -149,69 +182,36 @@ describe('studioReducer', () => {
     expect(state.playingStepIndex).toBeNull();
   });
 
-  it('clamps BPM and volume, creates unique draft IDs, and saves/deletes progressions safely', () => {
+  it('clamps BPM and volume, ignores non-finite values, and creates unique draft IDs', () => {
     let state = createInitialState('');
     state = studioReducer(state, { type: 'SET_BPM', bpm: 20 });
     expect(state.progression.bpm).toBe(40);
     state = studioReducer(state, { type: 'SET_BPM', bpm: 300 });
     expect(state.progression.bpm).toBe(200);
+    const validBpm = state.progression.bpm;
+    expect(studioReducer(state, { type: 'SET_BPM', bpm: Number.NaN }).progression.bpm).toBe(validBpm);
+    expect(studioReducer(state, { type: 'SET_BPM', bpm: Infinity }).progression.bpm).toBe(validBpm);
+    expect(studioReducer(state, { type: 'SET_BPM', bpm: -Infinity }).progression.bpm).toBe(validBpm);
 
     state = studioReducer(state, { type: 'SET_VOLUME', volume: -1 });
     expect(state.volume).toBe(0);
     state = studioReducer(state, { type: 'SET_VOLUME', volume: 2 });
     expect(state.volume).toBe(1);
+    const validVolume = state.volume;
+    expect(studioReducer(state, { type: 'SET_VOLUME', volume: Number.NaN }).volume).toBe(validVolume);
+    expect(studioReducer(state, { type: 'SET_VOLUME', volume: Infinity }).volume).toBe(validVolume);
+    expect(studioReducer(state, { type: 'SET_VOLUME', volume: -Infinity }).volume).toBe(validVolume);
 
     state = studioReducer(state, { type: 'NEW_PROGRESSION' });
     const firstDraftId = state.progression.id;
     state = studioReducer(state, { type: 'NEW_PROGRESSION' });
     expect(state.progression.id).not.toBe(firstDraftId);
-
-    const cMaj = { kind: 'triangle' as const, u: 0, v: 0, quality: 'M' as const };
-    state = studioReducer(state, { type: 'QUICK_ADD_TARGET', target: cMaj });
-    state = studioReducer(state, { type: 'SET_PROGRESSION_NAME', name: 'My Custom Draft' });
-    state = studioReducer(state, { type: 'SAVE_CURRENT' });
-
-    expect(state.savedProgressions).toHaveLength(1);
-    const savedId = state.progression.id;
-    expect(state.notice).toBe('Saved "My Custom Draft".');
-
-    // Failed DELETE_SAVED preserves current progression and playback state while reporting notice
-    state = studioReducer(state, { type: 'SET_PLAYING', isPlaying: true, stepIndex: 0 });
-    const setItemSpy = vi.spyOn(window.localStorage, 'setItem').mockImplementation(() => {
-      throw new Error('QuotaExceededError');
-    });
-    const failedDelete = studioReducer(state, { type: 'DELETE_SAVED', id: savedId });
-    expect(failedDelete.progression.id).toBe(savedId);
-    expect(failedDelete.isPlaying).toBe(true);
-    expect(failedDelete.playingStepIndex).toBe(0);
-    expect(failedDelete.savedProgressions).toHaveLength(1);
-    expect(failedDelete.notice).toBe('Could not save progression to browser storage.');
-    setItemSpy.mockRestore();
-
-    // Successful DELETE_SAVED of active progression falls back to default preset and stops playback
-    const afterDelete = studioReducer(failedDelete, { type: 'DELETE_SAVED', id: savedId });
-    expect(afterDelete.savedProgressions).toHaveLength(0);
-    expect(afterDelete.progression.id).toBe(STARTER_PRESETS[0].id);
-    expect(afterDelete.isPlaying).toBe(false);
-    expect(afterDelete.playingStepIndex).toBeNull();
-    expect(afterDelete.notice).toBe('Deleted saved progression.');
   });
 });
 
 describe('useStudioState hook', () => {
-  beforeEach(() => {
-    if (!window.localStorage) {
-      Object.defineProperty(window, 'localStorage', {
-        configurable: true,
-        writable: true,
-        value: createMemoryStorage(),
-      });
-    }
-    window.localStorage.clear();
-  });
-
   it('provides state, dispatch, and clearNotice helper', () => {
-    const { result } = renderHook(() => useStudioState());
+    const { result } = renderHook(() => useStudioState(), { wrapper: StrictMode });
     expect(result.current.state.progression.name).toBe(STARTER_PRESETS[0].name);
 
     act(() => {
@@ -223,5 +223,73 @@ describe('useStudioState hook', () => {
       result.current.clearNotice();
     });
     expect(result.current.state.notice).toBeNull();
+  });
+
+  it('saves a starter preset exactly once under StrictMode without duplicate entries', () => {
+    const { result } = renderHook(() => useStudioState(), { wrapper: StrictMode });
+    expect(result.current.state.progression.isPreset).toBe(true);
+
+    act(() => {
+      result.current.dispatch({ type: 'SAVE_CURRENT' });
+    });
+
+    expect(result.current.state.savedProgressions).toHaveLength(1);
+    expect(result.current.state.progression.isPreset).toBe(false);
+    expect(result.current.state.notice).toBe(`Saved "${STARTER_PRESETS[0].name}".`);
+
+    const rawStored = window.localStorage.getItem(STORAGE_KEY);
+    expect(rawStored).not.toBeNull();
+    const parsed = JSON.parse(rawStored!) as { version: number; progressions: unknown[] };
+    expect(parsed.progressions).toHaveLength(1);
+  });
+
+  it('supports chained synchronous dispatch before SAVE_CURRENT and safe DELETE_SAVED under StrictMode', () => {
+    const { result } = renderHook(() => useStudioState(), { wrapper: StrictMode });
+    const gMaj = { kind: 'triangle' as const, u: 1, v: 0, quality: 'M' as const };
+
+    act(() => {
+      result.current.dispatch({ type: 'NEW_PROGRESSION' });
+      result.current.dispatch({ type: 'QUICK_ADD_TARGET', target: gMaj });
+      result.current.dispatch({ type: 'SET_PROGRESSION_NAME', name: 'My Custom Draft' });
+      result.current.dispatch({ type: 'SAVE_CURRENT' });
+    });
+
+    expect(result.current.state.savedProgressions).toHaveLength(1);
+    expect(result.current.state.savedProgressions[0].name).toBe('My Custom Draft');
+    expect(result.current.state.progression.name).toBe('My Custom Draft');
+    expect(result.current.state.notice).toBe('Saved "My Custom Draft".');
+
+    const savedId = result.current.state.progression.id;
+
+    // Failed DELETE_SAVED preserves current progression, playback state, and saved list
+    act(() => {
+      result.current.dispatch({ type: 'SET_PLAYING', isPlaying: true, stepIndex: 0 });
+    });
+    const setItemSpy = vi.spyOn(window.localStorage, 'setItem').mockImplementation(() => {
+      throw new Error('QuotaExceededError');
+    });
+
+    act(() => {
+      result.current.dispatch({ type: 'DELETE_SAVED', id: savedId });
+    });
+
+    expect(result.current.state.progression.id).toBe(savedId);
+    expect(result.current.state.isPlaying).toBe(true);
+    expect(result.current.state.playingStepIndex).toBe(0);
+    expect(result.current.state.savedProgressions).toHaveLength(1);
+    expect(result.current.state.notice).toBe('Could not save progression to browser storage.');
+    setItemSpy.mockRestore();
+
+    // Successful DELETE_SAVED on active progression falls back to STARTER_PRESETS[0], stops playback, and resets selection
+    act(() => {
+      result.current.dispatch({ type: 'DELETE_SAVED', id: savedId });
+    });
+
+    expect(result.current.state.savedProgressions).toHaveLength(0);
+    expect(result.current.state.progression.id).toBe(STARTER_PRESETS[0].id);
+    expect(result.current.state.isPlaying).toBe(false);
+    expect(result.current.state.playingStepIndex).toBeNull();
+    expect(result.current.state.selection).toEqual(STARTER_PRESETS[0].steps[0].targets);
+    expect(result.current.state.notice).toBe('Deleted saved progression.');
   });
 });
