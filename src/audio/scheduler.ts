@@ -34,7 +34,8 @@ export class ProgressionScheduler {
   private sequenceEndTime: number | null = null;
   private activeVisualIndex: number | null = null;
   private visualQueue: VisualCue[] = [];
-  private scheduledHandles: ScheduledHandle[] = [];
+  private scheduledHandles: Array<{ handle: ScheduledHandle; endTime: number }> = [];
+  private runId = 0;
 
   constructor(synth: SynthEngine) {
     this.synth = synth;
@@ -46,6 +47,10 @@ export class ProgressionScheduler {
 
   updateConfig(config: SchedulerConfig): void {
     this.config = { ...config };
+    if (this.running && config.loop && this.sequenceEndTime !== null) {
+      this.sequenceEndTime = null;
+      this.nextStepIndex = 0;
+    }
   }
 
   start(
@@ -56,6 +61,7 @@ export class ProgressionScheduler {
     this.stop(false);
     if (steps.length === 0) return;
 
+    this.runId += 1;
     this.steps = [...steps];
     this.config = { ...config };
     this.callbacks = callbacks;
@@ -72,6 +78,7 @@ export class ProgressionScheduler {
   }
 
   stop(notify = true): void {
+    this.runId += 1;
     if (this.timerId !== null) {
       clearInterval(this.timerId);
       this.timerId = null;
@@ -82,8 +89,8 @@ export class ProgressionScheduler {
     this.visualQueue = [];
     this.sequenceEndTime = null;
 
-    for (const handle of this.scheduledHandles) {
-      handle.cancel();
+    for (const entry of this.scheduledHandles) {
+      entry.handle.cancel();
     }
     this.scheduledHandles = [];
     if (wasRunning) {
@@ -100,7 +107,13 @@ export class ProgressionScheduler {
   private tick(): void {
     if (!this.running || !this.callbacks) return;
 
+    const currentRun = this.runId;
     const now = this.synth.getCurrentTime();
+    this.scheduledHandles = this.scheduledHandles.filter((entry) => entry.endTime > now);
+
+    if (this.sequenceEndTime === null && this.nextNoteTime < now - LOOKAHEAD_SEC) {
+      this.nextNoteTime = now + START_LEAD_SEC;
+    }
 
     while (
       this.sequenceEndTime === null &&
@@ -108,14 +121,18 @@ export class ProgressionScheduler {
     ) {
       const stepIndex = this.nextStepIndex;
       const step = this.steps[stepIndex];
-      const durationSec = (step.beats * 60) / Math.max(40, this.config.bpm);
+      const safeBpm = Number.isFinite(this.config.bpm) ? Math.max(40, this.config.bpm) : 100;
+      const durationSec = (step.beats * 60) / safeBpm;
 
       if (step.targets.length > 0) {
         const pcs = getTargetsPitchClasses(step.targets);
         const root = getTargetRootPc(step.targets[0]);
         const midiNotes = voiceChord(pcs, root, this.config.octave);
         const handle = this.synth.scheduleChord(midiNotes, this.nextNoteTime, durationSec);
-        this.scheduledHandles.push(handle);
+        this.scheduledHandles.push({
+          handle,
+          endTime: this.nextNoteTime + durationSec + 0.25,
+        });
       }
 
       this.visualQueue.push({ index: stepIndex, time: this.nextNoteTime });
@@ -135,9 +152,11 @@ export class ProgressionScheduler {
       if (cue.index !== this.activeVisualIndex) {
         this.activeVisualIndex = cue.index;
         this.callbacks.onStepChange(cue.index);
+        if (this.runId !== currentRun) return;
       }
     }
 
+    if (this.runId !== currentRun) return;
     if (this.sequenceEndTime !== null && now >= this.sequenceEndTime) {
       this.stop(true);
     }
