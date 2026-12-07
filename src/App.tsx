@@ -1,8 +1,357 @@
-export function App() {
+import { useCallback, useEffect, useMemo, useRef } from 'react';
+import { ProgressionScheduler } from './audio/scheduler';
+import { SineSynth } from './audio/synth';
+import type { SynthEngine } from './audio/synth';
+import { ActiveChordBar } from './components/ActiveChordBar';
+import { HeaderBar } from './components/HeaderBar';
+import { ProgressionStrip } from './components/ProgressionStrip';
+import { TonnetzGrid } from './components/TonnetzGrid';
+import { TransportBar } from './components/TransportBar';
+import { describeTargets } from './music/chords';
+import { STARTER_PRESETS } from './music/presets';
+import {
+  buildTonnetzLattice,
+  getTargetRootPc,
+  getTargetsPitchClasses,
+  targetKey,
+  voiceChord,
+} from './music/tonnetz';
+import type { ProgressionStep, SelectionTarget } from './music/types';
+import { useStudioState } from './state/useStudioState';
+import { encodeProgressionHash } from './storage/progressions';
+
+export interface AppProps {
+  synth?: SynthEngine;
+}
+
+function isInteractiveOrEditableElement(target: EventTarget | null): boolean {
+  if (!(target instanceof Element)) return false;
+  const tag = target.tagName.toUpperCase();
+  if (
+    tag === 'INPUT' ||
+    tag === 'TEXTAREA' ||
+    tag === 'SELECT' ||
+    tag === 'BUTTON' ||
+    tag === 'A'
+  ) {
+    return true;
+  }
+  if (target instanceof HTMLElement && target.isContentEditable) {
+    return true;
+  }
+  return target.closest('[role="button"]') !== null;
+}
+
+export function App({ synth: injectedSynth }: AppProps) {
+  const lattice = useMemo(() => buildTonnetzLattice(), []);
+  const { state, dispatch, clearNotice } = useStudioState();
+
+  const synthRef = useRef<SynthEngine | null>(null);
+  if (!synthRef.current) {
+    synthRef.current = injectedSynth ?? new SineSynth();
+  }
+  const schedulerRef = useRef<ProgressionScheduler | null>(null);
+  if (!schedulerRef.current) {
+    schedulerRef.current = new ProgressionScheduler(synthRef.current);
+  }
+  const playRequestIdRef = useRef(0);
+
+  const activeChord = useMemo(() => describeTargets(state.selection), [state.selection]);
+
+  const auditionTargets = useCallback(
+    (targets: readonly SelectionTarget[]) => {
+      if (targets.length === 0) return;
+      const synth = synthRef.current!;
+      const pcs = getTargetsPitchClasses(targets);
+      const root = getTargetRootPc(targets[0]);
+      const midiNotes = voiceChord(pcs, root, state.progression.octave);
+      void synth.ensureReady().then((ok) => {
+        if (!ok && !synth.isAvailable()) {
+          dispatch({
+            type: 'SET_NOTICE',
+            notice: 'WebAudio is unavailable in this browser. Visual editing still works.',
+          });
+          return;
+        }
+        synth.playAudition(midiNotes);
+      });
+    },
+    [state.progression.octave, dispatch]
+  );
+
+  // Sync volume & live playback config
+  useEffect(() => {
+    synthRef.current?.setVolume(state.volume);
+  }, [state.volume]);
+
+  useEffect(() => {
+    schedulerRef.current?.updateConfig({
+      bpm: state.progression.bpm,
+      loop: state.loop,
+      octave: state.progression.octave,
+    });
+  }, [state.progression.bpm, state.loop, state.progression.octave]);
+
+  // Stop scheduler on unmount
+  useEffect(() => {
+    return () => {
+      playRequestIdRef.current += 1;
+      schedulerRef.current?.stop(false);
+    };
+  }, []);
+
+  const stopPlayback = useCallback(() => {
+    playRequestIdRef.current += 1;
+    schedulerRef.current?.stop(false);
+    dispatch({ type: 'SET_PLAYING', isPlaying: false });
+  }, [dispatch]);
+
+  const startPlayback = useCallback(async () => {
+    if (state.progression.steps.length === 0) return;
+    const requestId = ++playRequestIdRef.current;
+    const synth = synthRef.current!;
+    const ready = await synth.ensureReady();
+    if (playRequestIdRef.current !== requestId) return;
+    if (!ready && !synth.isAvailable()) {
+      dispatch({
+        type: 'SET_NOTICE',
+        notice: 'WebAudio could not start in this browser.',
+      });
+      return;
+    }
+
+    dispatch({ type: 'SET_PLAYING', isPlaying: true, stepIndex: 0 });
+    schedulerRef.current!.start(
+      state.progression.steps,
+      {
+        bpm: state.progression.bpm,
+        loop: state.loop,
+        octave: state.progression.octave,
+      },
+      {
+        onStepChange: (index) => dispatch({ type: 'SET_PLAYING_STEP', stepIndex: index }),
+        onStop: () => dispatch({ type: 'SET_PLAYING', isPlaying: false }),
+      }
+    );
+  }, [state.progression.steps, state.progression.bpm, state.progression.octave, state.loop, dispatch]);
+
+  const togglePlay = useCallback(() => {
+    if (state.isPlaying) {
+      stopPlayback();
+    } else {
+      void startPlayback();
+    }
+  }, [state.isPlaying, stopPlayback, startPlayback]);
+
+  // Stop playback if progression steps change while playing
+  const prevStepsRef = useRef(state.progression.steps);
+  useEffect(() => {
+    if (prevStepsRef.current !== state.progression.steps && state.isPlaying) {
+      stopPlayback();
+    }
+    prevStepsRef.current = state.progression.steps;
+  }, [state.progression.steps, state.isPlaying, stopPlayback]);
+
+  // Global keyboard shortcuts and Shift indicator
+  useEffect(() => {
+    const onKeyDown = (event: KeyboardEvent) => {
+      if (event.key === 'Shift') {
+        dispatch({ type: 'SET_SHIFT_HELD', shiftHeld: true });
+        return;
+      }
+
+      if (event.key === 'Escape') {
+        if (state.isPlaying) stopPlayback();
+        dispatch({ type: 'CLEAR_SELECTION' });
+        return;
+      }
+
+      if (isInteractiveOrEditableElement(event.target)) return;
+      if (event.metaKey || event.ctrlKey || event.altKey || event.repeat) return;
+
+      if (event.key === 'Enter' && state.selection.length > 0) {
+        event.preventDefault();
+        dispatch({ type: 'ADD_ACTIVE_CHORD' });
+      } else if (event.key === ' ') {
+        event.preventDefault();
+        togglePlay();
+      }
+    };
+
+    const onKeyUp = (event: KeyboardEvent) => {
+      if (event.key === 'Shift') {
+        dispatch({ type: 'SET_SHIFT_HELD', shiftHeld: false });
+      }
+    };
+
+    const onBlur = () => {
+      dispatch({ type: 'SET_SHIFT_HELD', shiftHeld: false });
+    };
+
+    window.addEventListener('keydown', onKeyDown);
+    window.addEventListener('keyup', onKeyUp);
+    window.addEventListener('blur', onBlur);
+    return () => {
+      window.removeEventListener('keydown', onKeyDown);
+      window.removeEventListener('keyup', onKeyUp);
+      window.removeEventListener('blur', onBlur);
+    };
+  }, [state.selection.length, state.isPlaying, stopPlayback, togglePlay, dispatch]);
+
+  const handleReplaceTarget = useCallback(
+    (target: SelectionTarget) => {
+      dispatch({ type: 'REPLACE_SELECTION', target });
+      auditionTargets([target]);
+    },
+    [dispatch, auditionTargets]
+  );
+
+  const handleToggleTarget = useCallback(
+    (target: SelectionTarget) => {
+      const key = targetKey(target);
+      const exists = state.selection.some((t) => targetKey(t) === key);
+      const next = exists
+        ? state.selection.filter((t) => targetKey(t) !== key)
+        : [...state.selection, target];
+      dispatch({ type: 'TOGGLE_SELECTION', target });
+      if (next.length > 0) {
+        auditionTargets(next);
+      }
+    },
+    [state.selection, dispatch, auditionTargets]
+  );
+
+  const handleAddTarget = useCallback(
+    (target: SelectionTarget) => {
+      const key = targetKey(target);
+      const alreadyPresent = state.selection.some((t) => targetKey(t) === key);
+      const next = alreadyPresent ? state.selection : [...state.selection, target];
+      dispatch({ type: 'ADD_SELECTION', target });
+      auditionTargets(next);
+    },
+    [state.selection, dispatch, auditionTargets]
+  );
+
+  const handleQuickAddTarget = useCallback(
+    (target: SelectionTarget) => {
+      dispatch({ type: 'QUICK_ADD_TARGET', target });
+      auditionTargets([target]);
+    },
+    [dispatch, auditionTargets]
+  );
+
+  const handleSelectStep = useCallback(
+    (step: ProgressionStep) => {
+      dispatch({ type: 'SET_SELECTION', targets: step.targets });
+      auditionTargets(step.targets);
+    },
+    [dispatch, auditionTargets]
+  );
+
+  const handleCopyLink = useCallback(async () => {
+    const hash = encodeProgressionHash(state.progression);
+    window.history.replaceState(null, '', hash);
+    const shareUrl = `${window.location.origin}${window.location.pathname}${hash}`;
+    try {
+      await navigator.clipboard.writeText(shareUrl);
+      dispatch({ type: 'SET_NOTICE', notice: 'Shareable link copied to clipboard.' });
+    } catch {
+      dispatch({ type: 'SET_NOTICE', notice: 'URL updated — copy it from your address bar.' });
+    }
+  }, [state.progression, dispatch]);
+
   return (
-    <main>
-      <h1>Tonnetz Studio</h1>
-    </main>
+    <div className="studio-shell">
+      <HeaderBar
+        progression={state.progression}
+        presets={STARTER_PRESETS}
+        savedProgressions={state.savedProgressions}
+        onSelectProgression={(prog) => {
+          stopPlayback();
+          dispatch({ type: 'SELECT_PROGRESSION', progression: prog });
+        }}
+        onRename={(name) => dispatch({ type: 'SET_PROGRESSION_NAME', name })}
+        onSave={() => dispatch({ type: 'SAVE_CURRENT' })}
+        onNew={() => {
+          stopPlayback();
+          dispatch({ type: 'NEW_PROGRESSION' });
+        }}
+        onDelete={(id) => {
+          stopPlayback();
+          dispatch({ type: 'DELETE_SAVED', id });
+        }}
+        onCopyLink={() => void handleCopyLink()}
+      />
+
+      <main className="studio-main">
+        <div className="notice-region" aria-live="polite" aria-atomic="true">
+          {state.notice && (
+            <div className="notice-banner">
+              <span>{state.notice}</span>
+              <button
+                type="button"
+                className="notice-dismiss"
+                onClick={clearNotice}
+                aria-label="Dismiss message"
+              >
+                ×
+              </button>
+            </div>
+          )}
+        </div>
+
+        <TonnetzGrid
+          lattice={lattice}
+          selection={state.selection}
+          steps={state.progression.steps}
+          playingStepIndex={state.playingStepIndex}
+          shiftHeld={state.shiftHeld}
+          onReplaceTarget={handleReplaceTarget}
+          onToggleTarget={handleToggleTarget}
+          onAddTarget={handleAddTarget}
+          onQuickAddTarget={handleQuickAddTarget}
+        />
+
+        <ActiveChordBar
+          chord={activeChord}
+          targetCount={state.selection.length}
+          shiftHeld={state.shiftHeld}
+          onAddChord={() => dispatch({ type: 'ADD_ACTIVE_CHORD' })}
+          onAudition={() => auditionTargets(state.selection)}
+          onClearSelection={() => dispatch({ type: 'CLEAR_SELECTION' })}
+        />
+      </main>
+
+      <footer className="studio-dock">
+        <TransportBar
+          isPlaying={state.isPlaying}
+          canPlay={state.progression.steps.length > 0}
+          loop={state.loop}
+          bpm={state.progression.bpm}
+          volume={state.volume}
+          octave={state.progression.octave}
+          onTogglePlay={togglePlay}
+          onToggleLoop={() => dispatch({ type: 'TOGGLE_LOOP' })}
+          onBpmChange={(bpm) => dispatch({ type: 'SET_BPM', bpm })}
+          onVolumeChange={(volume) => dispatch({ type: 'SET_VOLUME', volume })}
+          onOctaveChange={(octave) => dispatch({ type: 'SET_OCTAVE', octave })}
+        />
+
+        <ProgressionStrip
+          steps={state.progression.steps}
+          playingStepIndex={state.playingStepIndex}
+          onSelectStep={handleSelectStep}
+          onCycleBeats={(stepId) => dispatch({ type: 'CYCLE_STEP_BEATS', stepId })}
+          onMoveStep={(index, direction) => dispatch({ type: 'MOVE_STEP', index, direction })}
+          onDuplicateStep={(stepId) => dispatch({ type: 'DUPLICATE_STEP', stepId })}
+          onRemoveStep={(stepId) => dispatch({ type: 'REMOVE_STEP', stepId })}
+          onClearAll={() => {
+            stopPlayback();
+            dispatch({ type: 'CLEAR_PROGRESSION' });
+          }}
+        />
+      </footer>
+    </div>
   );
 }
 

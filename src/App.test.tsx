@@ -1,0 +1,341 @@
+import { StrictMode } from 'react';
+import { act, fireEvent, render, screen, waitFor } from '@testing-library/react';
+import userEvent from '@testing-library/user-event';
+import { afterEach, beforeAll, beforeEach, describe, expect, it, vi } from 'vitest';
+import { App } from './App';
+import type { SynthEngine } from './audio/synth';
+import { STARTER_PRESETS } from './music/presets';
+import { STORAGE_KEY, encodeProgressionHash } from './storage/progressions';
+
+function createMemoryStorage(): Storage {
+  const store = new Map<string, string>();
+  return {
+    get length() {
+      return store.size;
+    },
+    clear() {
+      store.clear();
+    },
+    getItem(key: string) {
+      return store.get(key) ?? null;
+    },
+    key(index: number) {
+      return Array.from(store.keys())[index] ?? null;
+    },
+    removeItem(key: string) {
+      store.delete(key);
+    },
+    setItem(key: string, value: string) {
+      store.set(key, String(value));
+    },
+  };
+}
+
+function createStubSynth(): SynthEngine {
+  return {
+    ensureReady: vi.fn().mockResolvedValue(true),
+    isAvailable: () => true,
+    getCurrentTime: () => 0,
+    setVolume: vi.fn(),
+    playAudition: vi.fn(),
+    scheduleChord: vi.fn(() => ({ cancel: vi.fn() })),
+    stopAll: vi.fn(),
+  };
+}
+
+beforeAll(() => {
+  if (typeof window.PointerEvent === 'undefined') {
+    class MockPointerEvent extends MouseEvent {
+      readonly pointerId: number;
+      readonly pointerType: string;
+      readonly isPrimary: boolean;
+
+      constructor(type: string, params: PointerEventInit = {}) {
+        super(type, params);
+        this.pointerId = params.pointerId ?? 0;
+        this.pointerType = params.pointerType ?? '';
+        this.isPrimary = params.isPrimary ?? false;
+      }
+    }
+    window.PointerEvent = MockPointerEvent as unknown as typeof PointerEvent;
+    globalThis.PointerEvent = window.PointerEvent;
+  }
+});
+
+describe('App end-to-end studio flow', () => {
+  beforeEach(() => {
+    if (!window.localStorage) {
+      Object.defineProperty(window, 'localStorage', {
+        configurable: true,
+        writable: true,
+        value: createMemoryStorage(),
+      });
+    }
+    window.localStorage.clear();
+    window.history.replaceState(null, '', '/');
+  });
+
+  afterEach(() => {
+    vi.restoreAllMocks();
+  });
+
+  it('layers two triangles with Shift+click into Cmaj7, appends to progression, and saves to localStorage', async () => {
+    const user = userEvent.setup();
+    const synth = createStubSynth();
+    render(<App synth={synth} />);
+
+    // Clear starter preset progression first
+    await user.click(screen.getByRole('button', { name: /clear all/i }));
+    expect(screen.getByText(/no chords yet/i)).toBeInTheDocument();
+
+    // Plain click C major triangle
+    fireEvent.pointerDown(screen.getByTestId('t:0,0:M'), {
+      pointerId: 1,
+      pointerType: 'mouse',
+      button: 0,
+      shiftKey: false,
+    });
+    expect(screen.getByRole('button', { name: 'Audition C' })).toBeInTheDocument();
+
+    // Shift+click E minor triangle -> Cmaj7
+    fireEvent.pointerDown(screen.getByTestId('t:0,1:m'), {
+      pointerId: 1,
+      pointerType: 'mouse',
+      button: 0,
+      shiftKey: true,
+    });
+    expect(screen.getByRole('button', { name: 'Audition Cmaj7' })).toBeInTheDocument();
+
+    // Add to progression
+    await user.click(screen.getByRole('button', { name: /\+ add chord/i }));
+    expect(screen.getByTestId('step-card-0')).toHaveTextContent('Cmaj7');
+
+    // Rename & save
+    const nameInput = screen.getByLabelText(/progression name/i);
+    await user.clear(nameInput);
+    await user.type(nameInput, 'My Four-Note Sketch');
+    await user.click(screen.getByRole('button', { name: /^save$/i }));
+
+    expect(screen.getByText(/saved "my four-note sketch"/i)).toBeInTheDocument();
+    expect(window.localStorage.getItem(STORAGE_KEY)).toContain('My Four-Note Sketch');
+  });
+
+  it('resets Shift indicator on window blur', () => {
+    render(<App synth={createStubSynth()} />);
+    fireEvent.keyDown(window, { key: 'Shift' });
+    expect(screen.getByText(/shift held — click to layer/i)).toBeInTheDocument();
+
+    fireEvent.blur(window);
+    expect(screen.getByText(/hold shift to layer/i)).toBeInTheDocument();
+  });
+
+  it('supports global Space play/stop, Enter add-chord, and Escape clear/stop without hijacking focused interactive elements', async () => {
+    const user = userEvent.setup();
+    const synth = createStubSynth();
+    render(<App synth={synth} />);
+
+    // Initial preset has 4 steps and step 0 (Dm7) selected
+    expect(screen.getByRole('heading', { name: /progression \(4\)/i })).toBeInTheDocument();
+
+    // Space on document.body toggles Play -> Stop
+    fireEvent.keyDown(document.body, { key: ' ' });
+    await waitFor(() => {
+      expect(screen.getByRole('button', { name: /■ stop/i })).toBeInTheDocument();
+    });
+    expect(synth.ensureReady).toHaveBeenCalled();
+
+    // Focused button must NOT have Space or Enter hijacked by global shortcuts
+    const clearBtn = screen.getByRole('button', { name: /^clear$/i });
+    clearBtn.focus();
+    fireEvent.keyDown(clearBtn, { key: ' ' });
+    expect(screen.getByRole('button', { name: /■ stop/i })).toBeInTheDocument();
+    fireEvent.keyDown(clearBtn, { key: 'Enter' });
+    expect(screen.getByRole('heading', { name: /progression \(4\)/i })).toBeInTheDocument();
+
+    // Focused text input must NOT have Space or Enter hijacked
+    const nameInput = screen.getByLabelText(/progression name/i);
+    nameInput.focus();
+    fireEvent.keyDown(nameInput, { key: ' ' });
+    expect(screen.getByRole('button', { name: /■ stop/i })).toBeInTheDocument();
+    fireEvent.keyDown(nameInput, { key: 'Enter' });
+    expect(screen.getByRole('heading', { name: /progression \(4\)/i })).toBeInTheDocument();
+
+    // Focused select must NOT have Space or Enter hijacked
+    const select = screen.getByLabelText(/load preset or saved progression/i);
+    select.focus();
+    fireEvent.keyDown(select, { key: ' ' });
+    expect(screen.getByRole('button', { name: /■ stop/i })).toBeInTheDocument();
+
+    // Focused SVG [role="button"] (or child polygon) activates lattice target, NOT global shortcuts
+    const gMaj = screen.getByTestId('t:1,0:M');
+    gMaj.focus();
+    fireEvent.keyDown(gMaj, { key: 'Enter' });
+    expect(screen.getByRole('button', { name: 'Audition G' })).toBeInTheDocument();
+    expect(screen.getByRole('heading', { name: /progression \(4\)/i })).toBeInTheDocument();
+
+    const gMajPolygon = gMaj.querySelector('polygon')!;
+    fireEvent.keyDown(gMajPolygon, { key: ' ' });
+    fireEvent.keyUp(gMajPolygon, { key: ' ' });
+    expect(screen.getByRole('button', { name: /■ stop/i })).toBeInTheDocument();
+
+    // Escape stops playback AND clears selection globally even when focus is on an interactive element
+    fireEvent.keyDown(gMaj, { key: 'Escape' });
+    expect(screen.getByRole('button', { name: /▶ play/i })).toBeInTheDocument();
+    expect(screen.getByRole('button', { name: 'No chord selected' })).toBeDisabled();
+
+    // Select C major and press Enter on document.body to append a step
+    fireEvent.pointerDown(screen.getByTestId('t:0,0:M'), {
+      pointerId: 1,
+      pointerType: 'mouse',
+      button: 0,
+      shiftKey: false,
+    });
+    expect(screen.getByRole('button', { name: 'Audition C' })).toBeInTheDocument();
+    fireEvent.keyDown(document.body, { key: 'Enter' });
+    expect(screen.getByRole('heading', { name: /progression \(5\)/i })).toBeInTheDocument();
+    expect(screen.getByTestId('step-card-4')).toHaveTextContent('C');
+
+    // Space on body starts then stops playback
+    fireEvent.keyDown(document.body, { key: ' ' });
+    await waitFor(() => {
+      expect(screen.getByRole('button', { name: /■ stop/i })).toBeInTheDocument();
+    });
+    await act(async () => {
+      fireEvent.keyDown(document.body, { key: ' ' });
+    });
+    expect(screen.getByRole('button', { name: /▶ play/i })).toBeInTheDocument();
+
+    // Dismissing notice if any or clicking Loop toggles aria-pressed
+    const loopBtn = screen.getByRole('button', { name: /^loop$/i });
+    expect(loopBtn).toHaveAttribute('aria-pressed', 'true');
+    await user.click(loopBtn);
+    expect(loopBtn).toHaveAttribute('aria-pressed', 'false');
+  });
+
+  it('switches presets, edits steps and transport, copies share link, loads from URL hash, and deletes saved progressions', async () => {
+    const user = userEvent.setup();
+    const synth = createStubSynth();
+    const writeText = vi.fn().mockResolvedValue(undefined);
+    Object.defineProperty(navigator, 'clipboard', {
+      configurable: true,
+      value: { writeText },
+    });
+
+    const { unmount } = render(<App synth={synth} />);
+
+    // Select second starter preset
+    const select = screen.getByLabelText(/load preset or saved progression/i);
+    await user.selectOptions(select, STARTER_PRESETS[1].id);
+    expect(screen.getByLabelText(/progression name/i)).toHaveValue(STARTER_PRESETS[1].name);
+    expect(screen.getByTestId('step-card-0')).toHaveTextContent('C');
+
+    // Cycle beats on step 0 (2b -> 4b) and duplicate step 0
+    await user.click(screen.getByRole('button', { name: /change duration of step 1/i }));
+    expect(screen.getByRole('button', { name: /change duration of step 1/i })).toHaveTextContent('4b');
+    await user.click(screen.getByRole('button', { name: /duplicate step 1/i }));
+    expect(screen.getByRole('heading', { name: /progression \(5\)/i })).toBeInTheDocument();
+
+    // Change octave and BPM/Volume
+    await user.click(screen.getByRole('button', { name: '+1' }));
+    expect(screen.getByRole('button', { name: '+1' })).toHaveAttribute('aria-pressed', 'true');
+    fireEvent.change(screen.getByLabelText(/^bpm$/i), { target: { value: '128' } });
+    expect(screen.getByText('128')).toBeInTheDocument();
+    fireEvent.change(screen.getByLabelText(/^vol$/i), { target: { value: '50' } });
+    expect(synth.setVolume).toHaveBeenLastCalledWith(0.5);
+
+    // Save and then Delete
+    await user.click(screen.getByRole('button', { name: /^save$/i }));
+    const deleteBtn = screen.getByRole('button', { name: /^delete$/i });
+    expect(deleteBtn).toBeInTheDocument();
+
+    // Copy Link updates window.location.hash and copies share URL
+    await user.click(screen.getByRole('button', { name: /copy link/i }));
+    await waitFor(() => {
+      expect(writeText).toHaveBeenCalledTimes(1);
+    });
+    expect(window.location.hash).toMatch(/^#p=/);
+    expect(screen.getByText(/shareable link copied to clipboard/i)).toBeInTheDocument();
+
+    // Delete saved progression restores starter preset 0
+    await user.click(deleteBtn);
+    expect(screen.getByText(/deleted saved progression/i)).toBeInTheDocument();
+    expect(screen.getByLabelText(/progression name/i)).toHaveValue(STARTER_PRESETS[0].name);
+
+    unmount();
+
+    // Loading a fresh App with a hash decodes that progression
+    const hash = encodeProgressionHash(STARTER_PRESETS[3]);
+    window.history.replaceState(null, '', hash);
+    render(
+      <StrictMode>
+        <App synth={createStubSynth()} />
+      </StrictMode>
+    );
+    expect(screen.getByLabelText(/progression name/i)).toHaveValue(STARTER_PRESETS[3].name);
+  });
+
+  it('handles step reordering/removal, double-click quick add, clipboard fallback, and WebAudio unavailable notices', async () => {
+    const user = userEvent.setup();
+    const unavailableSynth: SynthEngine = {
+      ensureReady: vi.fn().mockResolvedValue(false),
+      isAvailable: () => false,
+      getCurrentTime: () => 0,
+      setVolume: vi.fn(),
+      playAudition: vi.fn(),
+      scheduleChord: vi.fn(() => ({ cancel: vi.fn() })),
+      stopAll: vi.fn(),
+    };
+
+    Object.defineProperty(navigator, 'clipboard', {
+      configurable: true,
+      value: { writeText: vi.fn().mockRejectedValue(new Error('denied')) },
+    });
+
+    render(
+      <StrictMode>
+        <App synth={unavailableSynth} />
+      </StrictMode>
+    );
+
+    // Start new draft & double-click C major to quick-add
+    await user.click(screen.getByRole('button', { name: /^new$/i }));
+    expect(screen.getByText(/no chords yet/i)).toBeInTheDocument();
+
+    fireEvent.doubleClick(screen.getByTestId('t:0,0:M'));
+    expect(screen.getByTestId('step-card-0')).toHaveTextContent('C');
+    await waitFor(() => {
+      expect(screen.getByText(/webaudio is unavailable in this browser/i)).toBeInTheDocument();
+    });
+
+    // Dismiss notice
+    await user.click(screen.getByRole('button', { name: /dismiss message/i }));
+    expect(screen.queryByText(/webaudio is unavailable/i)).not.toBeInTheDocument();
+
+    // Quick-add G major, then move it left, then remove step 1
+    fireEvent.doubleClick(screen.getByTestId('t:1,0:M'));
+    expect(screen.getByTestId('step-card-1')).toHaveTextContent('G');
+    await user.click(screen.getByRole('button', { name: /move step 2 left/i }));
+    expect(screen.getByTestId('step-card-0')).toHaveTextContent('G');
+    expect(screen.getByTestId('step-card-1')).toHaveTextContent('C');
+
+    // Audition step 1 selects C
+    await user.click(screen.getByRole('button', { name: /audition step 2: c/i }));
+    expect(screen.getByRole('button', { name: 'Audition C' })).toBeInTheDocument();
+
+    await user.click(screen.getByRole('button', { name: /remove step 1 \(g\)/i }));
+    expect(screen.getByRole('heading', { name: /progression \(1\)/i })).toBeInTheDocument();
+
+    // Play with unavailable WebAudio shows notice
+    await user.click(screen.getByRole('button', { name: /▶ play/i }));
+    await waitFor(() => {
+      expect(screen.getByText(/webaudio could not start in this browser/i)).toBeInTheDocument();
+    });
+
+    // Copy Link fallback when clipboard rejects
+    await user.click(screen.getByRole('button', { name: /copy link/i }));
+    await waitFor(() => {
+      expect(screen.getByText(/url updated — copy it from your address bar/i)).toBeInTheDocument();
+    });
+    expect(window.location.hash).toMatch(/^#p=/);
+  });
+});

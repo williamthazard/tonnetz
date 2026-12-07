@@ -1,0 +1,75 @@
+import type { ChordIdentity } from '../music/types';
+
+export interface ActiveChordBarProps {
+  chord: ChordIdentity;
+  targetCount: number;
+  shiftHeld: boolean;
+  onAddChord: () => void;
+  onAudition: () => void;
+  onClearSelection: () => void;
+}
+
+export function ActiveChordBar({
+  chord,
+  targetCount,
+  shiftHeld,
+  onAddChord,
+  onAudition,
+  onClearSelection,
+}: ActiveChordBarProps) {
+  const hasSelection = targetCount > 0;
+
+  return (
+    <div className="active-chord-bar" role="region" aria-label="Active chord selection">
+      <div className="chord-readout">
+        <button
+          type="button"
+          className="chord-name-btn"
+          onClick={onAudition}
+          disabled={!hasSelection}
+          aria-label={hasSelection ? `Audition ${chord.label}` : 'No chord selected'}
+        >
+          <span className="chord-label">{chord.label}</span>
+        </button>
+
+        <div className="note-chips" aria-label="Selected notes">
+          {chord.noteNames.length > 0 ? (
+            chord.noteNames.map((note) => (
+              <span key={note} className="note-chip">
+                {note}
+              </span>
+            ))
+          ) : (
+            <span className="chord-hint">
+              Click a triangle or note — hold <kbd>Shift</kbd> (or use multitouch) to layer 7th &amp; 9th chords
+            </span>
+          )}
+        </div>
+      </div>
+
+      <div className="active-chord-actions">
+        <span className={`shift-indicator ${shiftHeld ? 'is-active' : ''}`}>
+          {shiftHeld ? 'Shift held — click to layer' : 'Hold Shift to layer'}
+        </span>
+
+        <button
+          type="button"
+          className="btn btn-accent"
+          onClick={onAddChord}
+          disabled={!hasSelection}
+        >
+          + Add Chord
+        </button>
+
+        <button
+          type="button"
+          className="btn btn-ghost"
+          onClick={onClearSelection}
+          disabled={!hasSelection}
+        >
+          Clear
+        </button>
+      </div>
+    </div>
+  );
+}
