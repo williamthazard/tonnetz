@@ -27,13 +27,16 @@ export function TonnetzGrid({
   onQuickAddTarget,
 }: TonnetzGridProps) {
   const activeTouchPointers = useRef<Set<number>>(new Set());
+  const spaceShiftRef = useRef(false);
 
   useEffect(() => {
     const clearPointer = (event: globalThis.PointerEvent) => {
+      if (event.pointerType === 'mouse') return;
       activeTouchPointers.current.delete(event.pointerId);
     };
     const clearAllPointers = () => {
       activeTouchPointers.current.clear();
+      spaceShiftRef.current = false;
     };
 
     window.addEventListener('pointerup', clearPointer);
@@ -77,13 +80,11 @@ export function TonnetzGrid({
 
     // Touch or pen: multitouch gesture layering with latch on release
     event.preventDefault();
-    if (activeTouchPointers.current.size === 0) {
-      activeTouchPointers.current.add(event.pointerId);
-      onReplaceTarget(target);
-    } else {
-      activeTouchPointers.current.add(event.pointerId);
-      onAddTarget(target);
-    }
+    activeTouchPointers.current.delete(event.pointerId);
+    const isFirstTouch = activeTouchPointers.current.size === 0;
+    activeTouchPointers.current.add(event.pointerId);
+    if (isFirstTouch) onReplaceTarget(target);
+    else onAddTarget(target);
   };
 
   const handleDoubleClick = (event: MouseEvent<SVGElement>, target: SelectionTarget) => {
@@ -95,6 +96,7 @@ export function TonnetzGrid({
     if (event.key === 'Enter') {
       event.preventDefault();
       event.stopPropagation();
+      if (event.repeat) return;
       if (event.shiftKey) {
         onToggleTarget(target);
       } else {
@@ -103,6 +105,9 @@ export function TonnetzGrid({
     } else if (event.key === ' ') {
       event.preventDefault();
       event.stopPropagation();
+      if (!event.repeat) {
+        spaceShiftRef.current = event.shiftKey;
+      }
     }
   };
 
@@ -110,7 +115,9 @@ export function TonnetzGrid({
     if (event.key === ' ') {
       event.preventDefault();
       event.stopPropagation();
-      if (event.shiftKey) {
+      const withShift = event.shiftKey || spaceShiftRef.current;
+      spaceShiftRef.current = false;
+      if (withShift) {
         onToggleTarget(target);
       } else {
         onReplaceTarget(target);
@@ -125,11 +132,13 @@ export function TonnetzGrid({
       <svg
         className="tonnetz-svg"
         viewBox={`${minX} ${minY} ${width} ${height}`}
+        style={{ touchAction: 'none', minWidth: '440px' }}
         role="group"
         aria-label="Interactive Tonnetz harmonic lattice"
+        onBlur={() => {
+          spaceShiftRef.current = false;
+        }}
       >
-        <title>Interactive Tonnetz harmonic lattice</title>
-
         {/* Triangles layer */}
         <g className="tonnetz-triangles">
           {lattice.triangles.map((tri) => {
@@ -174,6 +183,7 @@ export function TonnetzGrid({
                   dominantBaseline="central"
                   className="triangle-label"
                   aria-hidden="true"
+                  pointerEvents="none"
                 >
                   {tri.label}
                 </text>
@@ -184,7 +194,7 @@ export function TonnetzGrid({
 
         {/* Harmonic path overlay */}
         {pathPoints.length > 0 && (
-          <g className="tonnetz-path" aria-hidden="true">
+          <g className="tonnetz-path" aria-hidden="true" pointerEvents="none">
             {pathPoints.length > 1 && (
               <polyline
                 className="harmonic-path-line"
@@ -239,8 +249,14 @@ export function TonnetzGrid({
                 onKeyDown={(e) => handleKeyDown(e, target)}
                 onKeyUp={(e) => handleKeyUp(e, target)}
               >
-                <circle r={16} />
-                <text textAnchor="middle" dominantBaseline="central" aria-hidden="true">
+                <circle className="tonnetz-node-hit" r={22} fill="transparent" stroke="none" />
+                <circle className="tonnetz-node-dot" r={16} />
+                <text
+                  textAnchor="middle"
+                  dominantBaseline="central"
+                  aria-hidden="true"
+                  pointerEvents="none"
+                >
                   {node.name}
                 </text>
               </g>

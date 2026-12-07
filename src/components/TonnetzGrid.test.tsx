@@ -269,4 +269,147 @@ describe('TonnetzGrid', () => {
     expect(screen.getByTestId('t:0,1:m')).toHaveClass('is-playing');
     expect(screen.getByTestId('n:0,0')).toHaveClass('is-origin', 'is-selected');
   });
+
+  it('enforces pointer-events, touch-action, min-width, node hit target, and omits svg title', () => {
+    const { container } = render(
+      <TonnetzGrid
+        lattice={lattice}
+        selection={[]}
+        steps={[{ id: 's1', targets: [{ kind: 'triangle', u: 0, v: 0, quality: 'M' }], beats: 2 }]}
+        playingStepIndex={null}
+        shiftHeld={false}
+        onReplaceTarget={vi.fn()}
+        onToggleTarget={vi.fn()}
+        onAddTarget={vi.fn()}
+        onQuickAddTarget={vi.fn()}
+      />
+    );
+
+    const svg = container.querySelector('svg.tonnetz-svg') as SVGSVGElement | null;
+    expect(svg).not.toBeNull();
+    expect(svg).toHaveStyle({ minWidth: '440px' });
+    // jsdom's cssstyle omits touch-action from getComputedStyle; verify the property React assigns
+    expect(svg?.style.touchAction).toBe('none');
+    expect(svg?.querySelector('title')).toBeNull();
+
+    const pathGroup = container.querySelector('g.tonnetz-path');
+    expect(pathGroup).toHaveAttribute('pointer-events', 'none');
+
+    const triangleText = screen.getByTestId('t:0,0:M').querySelector('text');
+    expect(triangleText).toHaveAttribute('pointer-events', 'none');
+
+    const node = screen.getByTestId('n:0,0');
+    const hitCircle = node.querySelector('.tonnetz-node-hit');
+    const dotCircle = node.querySelector('.tonnetz-node-dot');
+    const nodeText = node.querySelector('text');
+    expect(hitCircle).toHaveAttribute('r', '22');
+    expect(dotCircle).toHaveAttribute('r', '16');
+    expect(nodeText).toHaveAttribute('pointer-events', 'none');
+  });
+
+  it('renders 1 path badge and no harmonic-path-line for a single-step progression', () => {
+    const { container } = render(
+      <TonnetzGrid
+        lattice={lattice}
+        selection={[]}
+        steps={[{ id: 's1', targets: [{ kind: 'triangle', u: 0, v: 0, quality: 'M' }], beats: 2 }]}
+        playingStepIndex={null}
+        shiftHeld={false}
+        onReplaceTarget={vi.fn()}
+        onToggleTarget={vi.fn()}
+        onAddTarget={vi.fn()}
+        onQuickAddTarget={vi.fn()}
+      />
+    );
+
+    expect(container.querySelectorAll('.path-badge')).toHaveLength(1);
+    expect(container.querySelector('.harmonic-path-line')).toBeNull();
+  });
+
+  it('ignores repeated Enter keydown and remembers Shift from Space keydown when Shift is released early', () => {
+    const onReplaceTarget = vi.fn();
+    const onToggleTarget = vi.fn();
+
+    render(
+      <TonnetzGrid
+        lattice={lattice}
+        selection={[]}
+        steps={[]}
+        playingStepIndex={null}
+        shiftHeld={false}
+        onReplaceTarget={onReplaceTarget}
+        onToggleTarget={onToggleTarget}
+        onAddTarget={vi.fn()}
+        onQuickAddTarget={vi.fn()}
+      />
+    );
+
+    const cMajor = screen.getByTestId('t:0,0:M');
+
+    fireEvent.keyDown(cMajor, { key: 'Enter', repeat: true, shiftKey: false });
+    expect(onReplaceTarget).not.toHaveBeenCalled();
+    expect(onToggleTarget).not.toHaveBeenCalled();
+
+    // Press Shift+Space, then release Shift before releasing Space
+    fireEvent.keyDown(cMajor, { key: ' ', shiftKey: true, repeat: false });
+    fireEvent.keyUp(cMajor, { key: ' ', shiftKey: false });
+    expect(onToggleTarget).toHaveBeenCalledTimes(1);
+    expect(onToggleTarget).toHaveBeenLastCalledWith({ kind: 'triangle', u: 0, v: 0, quality: 'M' });
+
+    // Subsequent plain Space uses onReplaceTarget (captured shift flag was cleared)
+    fireEvent.keyDown(cMajor, { key: ' ', shiftKey: false, repeat: false });
+    fireEvent.keyUp(cMajor, { key: ' ', shiftKey: false });
+    expect(onReplaceTarget).toHaveBeenCalledTimes(1);
+
+    // Blur clears latched Space shift state
+    fireEvent.keyDown(cMajor, { key: ' ', shiftKey: true, repeat: false });
+    fireEvent(window, new Event('blur'));
+    fireEvent.keyUp(cMajor, { key: ' ', shiftKey: false });
+    expect(onReplaceTarget).toHaveBeenCalledTimes(2);
+    expect(onToggleTarget).toHaveBeenCalledTimes(1);
+  });
+
+  it('layers pen pointers like touch and resets cleanly when a touch pointerId repeats without pointerUp', () => {
+    const onReplaceTarget = vi.fn();
+    const onAddTarget = vi.fn();
+
+    render(
+      <TonnetzGrid
+        lattice={lattice}
+        selection={[]}
+        steps={[]}
+        playingStepIndex={null}
+        shiftHeld={false}
+        onReplaceTarget={onReplaceTarget}
+        onToggleTarget={vi.fn()}
+        onAddTarget={onAddTarget}
+        onQuickAddTarget={vi.fn()}
+      />
+    );
+
+    const cMajor = screen.getByTestId('t:0,0:M');
+    const eMinor = screen.getByTestId('t:0,1:m');
+
+    // Pen pointer 1 + pen pointer 2 layer like touch
+    fireEvent.pointerDown(cMajor, { pointerId: 20, pointerType: 'pen' });
+    fireEvent.pointerDown(eMinor, { pointerId: 21, pointerType: 'pen' });
+    expect(onReplaceTarget).toHaveBeenCalledTimes(1);
+    expect(onAddTarget).toHaveBeenCalledTimes(1);
+
+    // Mouse pointerUp must not clear active pen/touch pointers
+    fireEvent.pointerUp(window, { pointerId: 20, pointerType: 'mouse' });
+    fireEvent.pointerDown(cMajor, { pointerId: 22, pointerType: 'pen' });
+    expect(onAddTarget).toHaveBeenCalledTimes(2);
+
+    fireEvent.pointerUp(window, { pointerId: 20, pointerType: 'pen' });
+    fireEvent.pointerUp(window, { pointerId: 21, pointerType: 'pen' });
+    fireEvent.pointerUp(window, { pointerId: 22, pointerType: 'pen' });
+
+    // Single touch pointerId repeating without prior pointerUp resets cleanly
+    fireEvent.pointerDown(cMajor, { pointerId: 30, pointerType: 'touch' });
+    expect(onReplaceTarget).toHaveBeenCalledTimes(2);
+    fireEvent.pointerDown(eMinor, { pointerId: 30, pointerType: 'touch' });
+    expect(onReplaceTarget).toHaveBeenCalledTimes(3);
+    expect(onReplaceTarget).toHaveBeenLastCalledWith({ kind: 'triangle', u: 0, v: 1, quality: 'm' });
+  });
 });
