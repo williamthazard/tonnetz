@@ -33,6 +33,12 @@ function createMemoryStorage(): Storage {
   };
 }
 
+function getStorageSpyTarget(): Storage {
+  return typeof window.Storage !== 'undefined' && window.localStorage instanceof window.Storage
+    ? window.Storage.prototype
+    : window.localStorage;
+}
+
 describe('progressions storage and URL hash codec', () => {
   beforeEach(() => {
     if (!window.localStorage) {
@@ -162,7 +168,7 @@ describe('progressions storage and URL hash codec', () => {
     expect(initial.error).toBeNull();
     expect(initial.progressions).toHaveLength(1);
 
-    vi.spyOn(window.localStorage, 'setItem').mockImplementation(() => {
+    vi.spyOn(getStorageSpyTarget(), 'setItem').mockImplementation(() => {
       throw new DOMException('Quota exceeded', 'QuotaExceededError');
     });
 
@@ -183,7 +189,7 @@ describe('progressions storage and URL hash codec', () => {
   });
 
   it('distinguishes storage access errors from corrupted JSON in loadSavedProgressions', () => {
-    vi.spyOn(window.localStorage, 'getItem').mockImplementation(() => {
+    vi.spyOn(getStorageSpyTarget(), 'getItem').mockImplementation(() => {
       throw new DOMException('Storage access denied', 'SecurityError');
     });
 

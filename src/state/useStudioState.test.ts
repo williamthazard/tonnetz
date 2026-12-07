@@ -40,6 +40,12 @@ function ensureCleanStorage() {
   window.localStorage.clear();
 }
 
+function getStorageSpyTarget(): Storage {
+  return typeof window.Storage !== 'undefined' && window.localStorage instanceof window.Storage
+    ? window.Storage.prototype
+    : window.localStorage;
+}
+
 beforeEach(() => {
   ensureCleanStorage();
 });
@@ -265,7 +271,7 @@ describe('useStudioState hook', () => {
     act(() => {
       result.current.dispatch({ type: 'SET_PLAYING', isPlaying: true, stepIndex: 0 });
     });
-    const setItemSpy = vi.spyOn(window.localStorage, 'setItem').mockImplementation(() => {
+    const setItemSpy = vi.spyOn(getStorageSpyTarget(), 'setItem').mockImplementation(() => {
       throw new Error('QuotaExceededError');
     });
 
