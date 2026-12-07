@@ -62,6 +62,8 @@ beforeAll(() => {
   }
 });
 
+const originalClipboardDescriptor = Object.getOwnPropertyDescriptor(navigator, 'clipboard');
+
 describe('App end-to-end studio flow', () => {
   beforeEach(() => {
     if (!window.localStorage) {
@@ -76,6 +78,12 @@ describe('App end-to-end studio flow', () => {
   });
 
   afterEach(() => {
+    vi.useRealTimers();
+    if (originalClipboardDescriptor) {
+      Object.defineProperty(navigator, 'clipboard', originalClipboardDescriptor);
+    } else {
+      Reflect.deleteProperty(navigator, 'clipboard');
+    }
     vi.restoreAllMocks();
   });
 
@@ -337,5 +345,140 @@ describe('App end-to-end studio flow', () => {
       expect(screen.getByText(/url updated — copy it from your address bar/i)).toBeInTheDocument();
     });
     expect(window.location.hash).toMatch(/^#p=/);
+  });
+
+  it('stops the scheduler cleanly when the last remaining progression step is removed during playback', async () => {
+    vi.useFakeTimers();
+    let audioNow = 0;
+    const synth: SynthEngine = {
+      ensureReady: vi.fn().mockResolvedValue(true),
+      isAvailable: () => true,
+      getCurrentTime: () => audioNow,
+      setVolume: vi.fn(),
+      playAudition: vi.fn(),
+      scheduleChord: vi.fn(() => ({ cancel: vi.fn() })),
+      stopAll: vi.fn(),
+    };
+
+    render(<App synth={synth} />);
+
+    // Create a single-step progression
+    fireEvent.click(screen.getByRole('button', { name: /^new$/i }));
+    fireEvent.doubleClick(screen.getByTestId('t:0,0:M'));
+    expect(screen.getByRole('heading', { name: /progression \(1\)/i })).toBeInTheDocument();
+
+    // Start playback
+    fireEvent.click(screen.getByRole('button', { name: /▶ play/i }));
+    await act(async () => {
+      await Promise.resolve();
+    });
+
+    expect(screen.getByRole('button', { name: /■ stop/i })).toBeInTheDocument();
+    expect(screen.getByTestId('step-card-0')).toHaveClass('is-playing');
+    expect(synth.scheduleChord).toHaveBeenCalledTimes(1);
+    expect(synth.stopAll).not.toHaveBeenCalled();
+
+    // Remove the final step during playback
+    fireEvent.click(screen.getByRole('button', { name: /remove step 1 \(c\)/i }));
+
+    expect(screen.getByRole('heading', { name: /progression \(0\)/i })).toBeInTheDocument();
+    expect(screen.getByRole('button', { name: /▶ play/i })).toBeDisabled();
+    expect(synth.stopAll).toHaveBeenCalledTimes(1);
+
+    // Advancing audio clock and timers must not schedule any further chords or step ticks
+    const scheduledCount = (synth.scheduleChord as ReturnType<typeof vi.fn>).mock.calls.length;
+    await act(async () => {
+      audioNow = 1.5;
+      vi.advanceTimersByTime(1500);
+      audioNow = 3.0;
+      vi.advanceTimersByTime(1500);
+    });
+
+    expect(synth.scheduleChord).toHaveBeenCalledTimes(scheduledCount);
+    expect(screen.getByRole('button', { name: /▶ play/i })).toBeDisabled();
+
+    // Re-adding a chord confirms SET_PLAYING_STEP did not leave a stale playingStepIndex
+    fireEvent.doubleClick(screen.getByTestId('t:1,0:M'));
+    expect(screen.getByTestId('step-card-0')).not.toHaveClass('is-playing');
+  });
+
+  it('auditions combined Cmaj7 notes on same-frame multitouch before re-render', async () => {
+    const synth = createStubSynth();
+    render(<App synth={synth} />);
+
+    const cMajor = screen.getByTestId('t:0,0:M');
+    const eMinor = screen.getByTestId('t:0,1:m');
+
+    await act(async () => {
+      fireEvent.pointerDown(cMajor, { pointerId: 10, pointerType: 'touch' });
+      fireEvent.pointerDown(eMinor, { pointerId: 11, pointerType: 'touch' });
+    });
+
+    await waitFor(() => {
+      expect(synth.playAudition).toHaveBeenCalledTimes(2);
+    });
+    expect(synth.playAudition).toHaveBeenNthCalledWith(1, [60, 64, 67]);
+    expect(synth.playAudition).toHaveBeenNthCalledWith(2, [60, 64, 67, 71]);
+    expect(screen.getByRole('button', { name: 'Audition Cmaj7' })).toBeInTheDocument();
+  });
+
+  it('guards against blocked AudioContext resume, cancelled pending playback, and post-unmount audition', async () => {
+    let resolveReady!: (ok: boolean) => void;
+    const synth: SynthEngine = {
+      ensureReady: vi.fn(
+        () =>
+          new Promise<boolean>((resolve) => {
+            resolveReady = resolve;
+          })
+      ),
+      isAvailable: () => true,
+      getCurrentTime: () => 0,
+      setVolume: vi.fn(),
+      playAudition: vi.fn(),
+      scheduleChord: vi.fn(() => ({ cancel: vi.fn() })),
+      stopAll: vi.fn(),
+    };
+
+    const { unmount } = render(<App synth={synth} />);
+
+    // 1. Blocked resume (ready === false while isAvailable() === true) shows notice and does not play
+    fireEvent.click(screen.getByRole('button', { name: /▶ play/i }));
+    await act(async () => {
+      resolveReady(false);
+    });
+    expect(screen.getByText(/webaudio could not start in this browser/i)).toBeInTheDocument();
+    expect(screen.getByRole('button', { name: /▶ play/i })).toBeInTheDocument();
+    expect(synth.scheduleChord).not.toHaveBeenCalled();
+
+    // 2. Step edit while ensureReady() is pending cancels startPlayback
+    fireEvent.click(screen.getByRole('button', { name: /▶ play/i }));
+    fireEvent.click(screen.getByRole('button', { name: /remove step 1/i }));
+    await act(async () => {
+      resolveReady(true);
+    });
+    expect(screen.getByRole('button', { name: /▶ play/i })).toBeInTheDocument();
+    expect(synth.scheduleChord).not.toHaveBeenCalled();
+
+    // 3. Escape while ensureReady() is pending cancels startPlayback
+    fireEvent.click(screen.getByRole('button', { name: /▶ play/i }));
+    fireEvent.keyDown(window, { key: 'Escape' });
+    await act(async () => {
+      resolveReady(true);
+    });
+    expect(screen.getByRole('button', { name: /▶ play/i })).toBeInTheDocument();
+    expect(synth.scheduleChord).not.toHaveBeenCalled();
+
+    // 4. Unmounting before audition's ensureReady() resolves prevents playAudition
+    fireEvent.pointerDown(screen.getByTestId('t:0,0:M'), {
+      pointerId: 1,
+      pointerType: 'mouse',
+      button: 0,
+      shiftKey: false,
+    });
+    unmount();
+    await act(async () => {
+      resolveReady(true);
+    });
+    expect(synth.playAudition).not.toHaveBeenCalled();
   });
 });

@@ -55,6 +55,9 @@ export function App({ synth: injectedSynth }: AppProps) {
     schedulerRef.current = new ProgressionScheduler(synthRef.current);
   }
   const playRequestIdRef = useRef(0);
+  const mountedRef = useRef(true);
+  const selectionRef = useRef(state.selection);
+  selectionRef.current = state.selection;
 
   const activeChord = useMemo(() => describeTargets(state.selection), [state.selection]);
 
@@ -66,6 +69,7 @@ export function App({ synth: injectedSynth }: AppProps) {
       const root = getTargetRootPc(targets[0]);
       const midiNotes = voiceChord(pcs, root, state.progression.octave);
       void synth.ensureReady().then((ok) => {
+        if (!mountedRef.current) return;
         if (!ok && !synth.isAvailable()) {
           dispatch({
             type: 'SET_NOTICE',
@@ -94,7 +98,9 @@ export function App({ synth: injectedSynth }: AppProps) {
 
   // Stop scheduler on unmount
   useEffect(() => {
+    mountedRef.current = true;
     return () => {
+      mountedRef.current = false;
       playRequestIdRef.current += 1;
       schedulerRef.current?.stop(false);
     };
@@ -111,8 +117,8 @@ export function App({ synth: injectedSynth }: AppProps) {
     const requestId = ++playRequestIdRef.current;
     const synth = synthRef.current!;
     const ready = await synth.ensureReady();
-    if (playRequestIdRef.current !== requestId) return;
-    if (!ready && !synth.isAvailable()) {
+    if (!mountedRef.current || playRequestIdRef.current !== requestId) return;
+    if (!ready) {
       dispatch({
         type: 'SET_NOTICE',
         notice: 'WebAudio could not start in this browser.',
@@ -143,13 +149,16 @@ export function App({ synth: injectedSynth }: AppProps) {
     }
   }, [state.isPlaying, stopPlayback, startPlayback]);
 
-  // Stop playback if progression steps change while playing
+  // Stop playback if progression steps change while playing or starting
   const prevStepsRef = useRef(state.progression.steps);
   useEffect(() => {
-    if (prevStepsRef.current !== state.progression.steps && state.isPlaying) {
-      stopPlayback();
+    if (prevStepsRef.current !== state.progression.steps) {
+      prevStepsRef.current = state.progression.steps;
+      playRequestIdRef.current += 1;
+      if (state.isPlaying || schedulerRef.current?.isRunning()) {
+        stopPlayback();
+      }
     }
-    prevStepsRef.current = state.progression.steps;
   }, [state.progression.steps, state.isPlaying, stopPlayback]);
 
   // Global keyboard shortcuts and Shift indicator
@@ -161,7 +170,12 @@ export function App({ synth: injectedSynth }: AppProps) {
       }
 
       if (event.key === 'Escape') {
-        if (state.isPlaying) stopPlayback();
+        if (state.isPlaying || schedulerRef.current?.isRunning()) {
+          stopPlayback();
+        } else {
+          playRequestIdRef.current += 1;
+        }
+        selectionRef.current = [];
         dispatch({ type: 'CLEAR_SELECTION' });
         return;
       }
@@ -169,7 +183,7 @@ export function App({ synth: injectedSynth }: AppProps) {
       if (isInteractiveOrEditableElement(event.target)) return;
       if (event.metaKey || event.ctrlKey || event.altKey || event.repeat) return;
 
-      if (event.key === 'Enter' && state.selection.length > 0) {
+      if (event.key === 'Enter' && selectionRef.current.length > 0) {
         event.preventDefault();
         dispatch({ type: 'ADD_ACTIVE_CHORD' });
       } else if (event.key === ' ') {
@@ -196,52 +210,61 @@ export function App({ synth: injectedSynth }: AppProps) {
       window.removeEventListener('keyup', onKeyUp);
       window.removeEventListener('blur', onBlur);
     };
-  }, [state.selection.length, state.isPlaying, stopPlayback, togglePlay, dispatch]);
+  }, [state.isPlaying, stopPlayback, togglePlay, dispatch]);
 
   const handleReplaceTarget = useCallback(
     (target: SelectionTarget) => {
+      const next = [target];
+      selectionRef.current = next;
       dispatch({ type: 'REPLACE_SELECTION', target });
-      auditionTargets([target]);
+      auditionTargets(next);
     },
     [dispatch, auditionTargets]
   );
 
   const handleToggleTarget = useCallback(
     (target: SelectionTarget) => {
+      const current = selectionRef.current;
       const key = targetKey(target);
-      const exists = state.selection.some((t) => targetKey(t) === key);
+      const exists = current.some((t) => targetKey(t) === key);
       const next = exists
-        ? state.selection.filter((t) => targetKey(t) !== key)
-        : [...state.selection, target];
+        ? current.filter((t) => targetKey(t) !== key)
+        : [...current, target];
+      selectionRef.current = next;
       dispatch({ type: 'TOGGLE_SELECTION', target });
       if (next.length > 0) {
         auditionTargets(next);
       }
     },
-    [state.selection, dispatch, auditionTargets]
+    [dispatch, auditionTargets]
   );
 
   const handleAddTarget = useCallback(
     (target: SelectionTarget) => {
+      const current = selectionRef.current;
       const key = targetKey(target);
-      const alreadyPresent = state.selection.some((t) => targetKey(t) === key);
-      const next = alreadyPresent ? state.selection : [...state.selection, target];
+      const alreadyPresent = current.some((t) => targetKey(t) === key);
+      const next = alreadyPresent ? current : [...current, target];
+      selectionRef.current = next;
       dispatch({ type: 'ADD_SELECTION', target });
       auditionTargets(next);
     },
-    [state.selection, dispatch, auditionTargets]
+    [dispatch, auditionTargets]
   );
 
   const handleQuickAddTarget = useCallback(
     (target: SelectionTarget) => {
+      const next = [target];
+      selectionRef.current = next;
       dispatch({ type: 'QUICK_ADD_TARGET', target });
-      auditionTargets([target]);
+      auditionTargets(next);
     },
     [dispatch, auditionTargets]
   );
 
   const handleSelectStep = useCallback(
     (step: ProgressionStep) => {
+      selectionRef.current = step.targets;
       dispatch({ type: 'SET_SELECTION', targets: step.targets });
       auditionTargets(step.targets);
     },
@@ -254,8 +277,10 @@ export function App({ synth: injectedSynth }: AppProps) {
     const shareUrl = `${window.location.origin}${window.location.pathname}${hash}`;
     try {
       await navigator.clipboard.writeText(shareUrl);
+      if (!mountedRef.current) return;
       dispatch({ type: 'SET_NOTICE', notice: 'Shareable link copied to clipboard.' });
     } catch {
+      if (!mountedRef.current) return;
       dispatch({ type: 'SET_NOTICE', notice: 'URL updated — copy it from your address bar.' });
     }
   }, [state.progression, dispatch]);
@@ -318,7 +343,10 @@ export function App({ synth: injectedSynth }: AppProps) {
           shiftHeld={state.shiftHeld}
           onAddChord={() => dispatch({ type: 'ADD_ACTIVE_CHORD' })}
           onAudition={() => auditionTargets(state.selection)}
-          onClearSelection={() => dispatch({ type: 'CLEAR_SELECTION' })}
+          onClearSelection={() => {
+            selectionRef.current = [];
+            dispatch({ type: 'CLEAR_SELECTION' });
+          }}
         />
       </main>
 

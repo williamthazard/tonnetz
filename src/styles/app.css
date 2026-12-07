@@ -355,8 +355,8 @@ body,
 }
 
 .tonnetz-node.is-selected .tonnetz-node-dot {
-  fill: #0ea5e9;
-  stroke: #e0f2fe;
+  fill: #0369a1;
+  stroke: #7dd3fc;
   stroke-width: 2.4;
 }
 
