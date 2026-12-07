@@ -70,10 +70,12 @@ export function App({ synth: injectedSynth }: AppProps) {
       const midiNotes = voiceChord(pcs, root, state.progression.octave);
       void synth.ensureReady().then((ok) => {
         if (!mountedRef.current) return;
-        if (!ok && !synth.isAvailable()) {
+        if (!ok) {
           dispatch({
             type: 'SET_NOTICE',
-            notice: 'WebAudio is unavailable in this browser. Visual editing still works.',
+            notice: synth.isAvailable()
+              ? 'WebAudio could not start in this browser.'
+              : 'WebAudio is unavailable in this browser. Visual editing still works.',
           });
           return;
         }

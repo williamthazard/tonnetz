@@ -177,7 +177,7 @@ export class SineSynth implements SynthEngine {
           stopped = true;
           this.activeVoices.delete(voice);
           const now = ctx.currentTime;
-          if (now < safeStart) {
+          if (now <= safeStart) {
             try {
               gain.gain.cancelScheduledValues(now);
               gain.gain.setValueAtTime(MIN_GAIN, now);
@@ -188,8 +188,9 @@ export class SineSynth implements SynthEngine {
             cleanup();
           } else {
             try {
+              const currentGain = Math.max(MIN_GAIN, gain.gain.value);
               gain.gain.cancelScheduledValues(now);
-              gain.gain.setValueAtTime(Math.max(MIN_GAIN, gain.gain.value), now);
+              gain.gain.setValueAtTime(currentGain, now);
               gain.gain.linearRampToValueAtTime(MIN_GAIN, now + fadeSec);
               osc.stop(now + fadeSec + 0.01);
             } catch {

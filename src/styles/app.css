@@ -10,7 +10,7 @@
   --major-hover: #24385e;
   --minor-fill: #241d38;
   --minor-hover: #322652;
-  --selected-fill: #2f7df6;
+  --selected-fill: #2563eb;
   --selected-stroke: #8fc1ff;
   --playing-fill: #f59e0b;
   --playing-stroke: #fde68a;
@@ -166,13 +166,13 @@ body,
 }
 
 .btn-play {
-  background: #15803d;
+  background: #166534;
   border-color: #22c55e;
   min-width: 88px;
 }
 
 .btn-play:hover:not(:disabled) {
-  background: #166534;
+  background: #14532d;
 }
 
 .btn-stop {

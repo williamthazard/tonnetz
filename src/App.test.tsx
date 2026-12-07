@@ -481,4 +481,27 @@ describe('App end-to-end studio flow', () => {
     });
     expect(synth.playAudition).not.toHaveBeenCalled();
   });
+
+  it('shows start-failure notice and skips playAudition when clicking a triangle with blocked AudioContext resume', async () => {
+    const synth: SynthEngine = {
+      ...createStubSynth(),
+      ensureReady: vi.fn().mockResolvedValue(false),
+      isAvailable: () => true,
+    };
+
+    render(<App synth={synth} />);
+
+    fireEvent.pointerDown(screen.getByTestId('t:0,0:M'), {
+      pointerId: 1,
+      pointerType: 'mouse',
+      button: 0,
+      shiftKey: false,
+    });
+
+    await waitFor(() => {
+      expect(screen.getByText('WebAudio could not start in this browser.')).toBeInTheDocument();
+    });
+    expect(synth.ensureReady).toHaveBeenCalledTimes(1);
+    expect(synth.playAudition).not.toHaveBeenCalled();
+  });
 });

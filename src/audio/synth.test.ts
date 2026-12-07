@@ -110,9 +110,17 @@ describe('SineSynth', () => {
     const firstOsc = mock.oscillators[0];
     const firstVoiceGain = mock.gains[1];
 
+    mock.ctx.currentTime = 1.1;
+    firstVoiceGain.gain.value = 0.25;
+    firstVoiceGain.gain.cancelScheduledValues.mockImplementation(() => {
+      firstVoiceGain.gain.value = 1;
+    });
+
     synth.playAudition([62, 65, 69]);
+    expect(firstVoiceGain.gain.cancelScheduledValues).toHaveBeenCalledWith(1.1);
+    expect(firstVoiceGain.gain.setValueAtTime).toHaveBeenLastCalledWith(0.25, 1.1);
     expect(firstOsc.stop).toHaveBeenCalled();
-    expect(firstOsc.stop.mock.calls.at(-1)?.[0]).toBeCloseTo(1.05, 5);
+    expect(firstOsc.stop.mock.calls.at(-1)?.[0]).toBeCloseTo(1.15, 5);
     expect(firstOsc.disconnect).not.toHaveBeenCalled();
     expect(firstVoiceGain.disconnect).not.toHaveBeenCalled();
 
@@ -128,10 +136,54 @@ describe('SineSynth', () => {
 
     handle.cancel();
     for (let i = 0; i < scheduledOscs.length; i++) {
-      expect(scheduledOscs[i].stop).toHaveBeenLastCalledWith(1.0);
+      expect(scheduledOscs[i].stop).toHaveBeenLastCalledWith(1.1);
       expect(scheduledOscs[i].disconnect).toHaveBeenCalledTimes(1);
       expect(scheduledGains[i].disconnect).toHaveBeenCalledTimes(1);
     }
+  });
+
+  it('stops same-quantum interruptions silently and captures gain.value before cancelScheduledValues', async () => {
+    // 1. Same-quantum interruption (now === safeStart at t = 1.0)
+    const sameQuantumMock = createMockAudioContext();
+    const sameQuantumSynth = new SineSynth(() => sameQuantumMock.ctx as unknown as AudioContext);
+    await sameQuantumSynth.ensureReady();
+
+    sameQuantumSynth.playAudition([60, 64, 67]);
+    const sqOsc = sameQuantumMock.oscillators[0];
+    const sqGain = sameQuantumMock.gains[1];
+
+    sameQuantumSynth.playAudition([62, 65, 69]);
+    expect(sqOsc.stop).toHaveBeenLastCalledWith(1.0);
+    expect(sqGain.gain.cancelScheduledValues).toHaveBeenCalledWith(1.0);
+    expect(sqGain.gain.setValueAtTime).toHaveBeenLastCalledWith(0.0001, 1.0);
+    expect(sqGain.gain.setValueAtTime).not.toHaveBeenCalledWith(1, 1.0);
+    expect(sqGain.gain.linearRampToValueAtTime).toHaveBeenCalledTimes(2);
+    expect(sqOsc.disconnect).toHaveBeenCalledTimes(1);
+    expect(sqGain.disconnect).toHaveBeenCalledTimes(1);
+
+    // 2. Active voice fade-out captures gain.gain.value before cancelScheduledValues mutates it
+    const activeMock = createMockAudioContext();
+    const activeSynth = new SineSynth(() => activeMock.ctx as unknown as AudioContext);
+    await activeSynth.ensureReady();
+
+    activeSynth.playAudition([60, 64, 67]);
+    const activeOsc = activeMock.oscillators[0];
+    const activeGain = activeMock.gains[1];
+
+    activeMock.ctx.currentTime = 1.1;
+    activeGain.gain.value = 0.25;
+    activeGain.gain.cancelScheduledValues.mockImplementation(() => {
+      activeGain.gain.value = 0.0001;
+    });
+
+    activeSynth.playAudition([62, 65, 69]);
+    expect(activeGain.gain.cancelScheduledValues).toHaveBeenCalledWith(1.1);
+    expect(activeGain.gain.setValueAtTime).toHaveBeenLastCalledWith(0.25, 1.1);
+    expect(activeGain.gain.linearRampToValueAtTime).toHaveBeenLastCalledWith(
+      0.0001,
+      expect.closeTo(1.14, 5)
+    );
+    expect(activeOsc.stop.mock.calls.at(-1)?.[0]).toBeCloseTo(1.15, 5);
   });
 
   it('ignores non-finite volume values and clamps finite values', async () => {
