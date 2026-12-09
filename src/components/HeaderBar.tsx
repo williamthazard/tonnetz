@@ -1,4 +1,8 @@
+import { useRef } from 'react';
+import type { AudioOutputMode } from '../audio/outputRouter';
+import type { WebMidiSnapshot } from '../midi/webMidi';
 import type { Progression } from '../music/types';
+import { MidiPopover } from './MidiPopover';
 
 export interface HeaderBarProps {
   progression: Progression;
@@ -10,6 +14,19 @@ export interface HeaderBarProps {
   onNew: () => void;
   onDelete: (id: string) => void;
   onCopyLink: () => void;
+  onExportMidi: () => void;
+  canExportMidi: boolean;
+  midiOpen: boolean;
+  midiSnapshot: WebMidiSnapshot;
+  outputMode: AudioOutputMode;
+  onToggleMidi: () => void;
+  onCloseMidi: () => void;
+  onOutputModeChange: (mode: AudioOutputMode) => void;
+  onMidiConnect: () => void;
+  onMidiPortChange: (portId: string | null) => void;
+  onMidiChannelChange: (channel: number) => void;
+  onMidiVelocityChange: (velocity: number) => void;
+  onMidiPanic: () => void;
 }
 
 export function HeaderBar({
@@ -22,8 +39,27 @@ export function HeaderBar({
   onNew,
   onDelete,
   onCopyLink,
+  onExportMidi,
+  canExportMidi,
+  midiOpen,
+  midiSnapshot,
+  outputMode,
+  onToggleMidi,
+  onCloseMidi,
+  onOutputModeChange,
+  onMidiConnect,
+  onMidiPortChange,
+  onMidiChannelChange,
+  onMidiVelocityChange,
+  onMidiPanic,
 }: HeaderBarProps) {
+  const midiButtonRef = useRef<HTMLButtonElement | null>(null);
   const isSavedByUser = savedProgressions.some((p) => p.id === progression.id);
+  const isMidiConnected =
+    midiSnapshot.supported &&
+    midiSnapshot.connectionState === 'connected' &&
+    midiSnapshot.selectedPortId !== null;
+  const isMidiRoutingActive = isMidiConnected && outputMode !== 'sine';
 
   const handleSelectChange = (id: string) => {
     const found =
@@ -109,6 +145,51 @@ export function HeaderBar({
           <button type="button" className="btn" onClick={onCopyLink}>
             Copy Link
           </button>
+          <button
+            type="button"
+            className="btn"
+            onClick={onExportMidi}
+            disabled={!canExportMidi}
+            title={
+              canExportMidi
+                ? 'Export progression as a Standard MIDI File (.mid)'
+                : 'Add at least one chord to export a .mid file'
+            }
+          >
+            Export .mid
+          </button>
+
+          <div className="midi-control-anchor">
+            <button
+              ref={midiButtonRef}
+              type="button"
+              className={`btn midi-trigger-btn ${midiOpen || isMidiRoutingActive ? 'btn-toggle-on' : ''}`}
+              aria-expanded={midiOpen}
+              aria-controls="midi-popover"
+              onClick={onToggleMidi}
+            >
+              {isMidiRoutingActive && (
+                <span className="midi-status-dot is-connected" aria-hidden="true" />
+              )}
+              MIDI
+            </button>
+
+            {midiOpen && (
+              <MidiPopover
+                open={midiOpen}
+                snapshot={midiSnapshot}
+                outputMode={outputMode}
+                triggerRef={midiButtonRef}
+                onClose={onCloseMidi}
+                onModeChange={onOutputModeChange}
+                onConnect={onMidiConnect}
+                onPortChange={onMidiPortChange}
+                onChannelChange={onMidiChannelChange}
+                onVelocityChange={onMidiVelocityChange}
+                onPanic={onMidiPanic}
+              />
+            )}
+          </div>
         </div>
       </div>
     </header>

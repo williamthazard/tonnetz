@@ -1,4 +1,6 @@
-import { useCallback, useEffect, useMemo, useRef } from 'react';
+import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
+import { CompositeSynth } from './audio/outputRouter';
+import type { AudioOutputMode } from './audio/outputRouter';
 import { ProgressionScheduler } from './audio/scheduler';
 import { SineSynth } from './audio/synth';
 import type { SynthEngine } from './audio/synth';
@@ -7,6 +9,9 @@ import { HeaderBar } from './components/HeaderBar';
 import { ProgressionStrip } from './components/ProgressionStrip';
 import { TonnetzGrid } from './components/TonnetzGrid';
 import { TransportBar } from './components/TransportBar';
+import { downloadProgressionMidi } from './midi/smf';
+import { WebMidiOutputEngine } from './midi/webMidi';
+import type { WebMidiSnapshot } from './midi/webMidi';
 import { describeTargets } from './music/chords';
 import { STARTER_PRESETS } from './music/presets';
 import {
@@ -23,6 +28,7 @@ import { encodeProgressionHash } from './storage/progressions';
 
 export interface AppProps {
   synth?: SynthEngine;
+  midiEngine?: WebMidiOutputEngine;
 }
 
 function isInteractiveOrEditableElement(target: EventTarget | null): boolean {
@@ -33,28 +39,62 @@ function isInteractiveOrEditableElement(target: EventTarget | null): boolean {
     tag === 'TEXTAREA' ||
     tag === 'SELECT' ||
     tag === 'BUTTON' ||
-    tag === 'A'
+    tag === 'A' ||
+    tag === 'SUMMARY' ||
+    tag === 'DETAILS'
   ) {
     return true;
   }
   if (target instanceof HTMLElement && target.isContentEditable) {
     return true;
   }
-  return target.closest('[role="button"]') !== null;
+  return target.closest('[role="button"], [role="dialog"]') !== null;
 }
 
-export function App({ synth: injectedSynth }: AppProps) {
+export function App({ synth: injectedSynth, midiEngine: injectedMidiEngine }: AppProps) {
   const lattice = useMemo(() => buildTonnetzLattice(), []);
   const { state, dispatch, clearNotice } = useStudioState();
 
-  const synthRef = useRef<SynthEngine | null>(null);
-  if (!synthRef.current) {
-    synthRef.current = injectedSynth ?? new SineSynth();
+  const sineSynthRef = useRef<SynthEngine | null>(null);
+  if (!sineSynthRef.current) {
+    sineSynthRef.current = injectedSynth ?? new SineSynth();
+  }
+  const midiEngineRef = useRef<WebMidiOutputEngine | null>(null);
+  if (!midiEngineRef.current) {
+    midiEngineRef.current = injectedMidiEngine ?? new WebMidiOutputEngine();
+  }
+
+  const [outputMode, setOutputMode] = useState<AudioOutputMode>('sine');
+  const outputModeRef = useRef<AudioOutputMode>(outputMode);
+  outputModeRef.current = outputMode;
+
+  const [midiOpen, setMidiOpen] = useState(false);
+  const midiOpenRef = useRef(midiOpen);
+  midiOpenRef.current = midiOpen;
+
+  const [midiSnapshot, setMidiSnapshot] = useState<WebMidiSnapshot>(() =>
+    midiEngineRef.current!.getSnapshot()
+  );
+
+  const volumeRef = useRef(state.volume);
+  volumeRef.current = state.volume;
+
+  const compositeSynthRef = useRef<CompositeSynth | null>(null);
+  if (!compositeSynthRef.current) {
+    compositeSynthRef.current = new CompositeSynth(
+      sineSynthRef.current,
+      midiEngineRef.current
+    );
   }
   const schedulerRef = useRef<ProgressionScheduler | null>(null);
   if (!schedulerRef.current) {
-    schedulerRef.current = new ProgressionScheduler(synthRef.current);
+    schedulerRef.current = new ProgressionScheduler(compositeSynthRef.current);
   }
+
+  const ownsMidiEngineRef = useRef(!injectedMidiEngine);
+  ownsMidiEngineRef.current = !injectedMidiEngine;
+  const internalMidiDisposedRef = useRef(false);
+
   const playRequestIdRef = useRef(0);
   const mountedRef = useRef(true);
   const shiftStagingActiveRef = useRef(false);
@@ -72,7 +112,14 @@ export function App({ synth: injectedSynth }: AppProps) {
   const auditionTargets = useCallback(
     (targets: readonly SelectionTarget[]) => {
       if (targets.length === 0) return;
-      const synth = synthRef.current!;
+      const synth = compositeSynthRef.current!;
+      if (synth.getMode() === 'midi' && !midiEngineRef.current?.hasSelectedPort()) {
+        dispatch({
+          type: 'SET_NOTICE',
+          notice: 'No MIDI output port connected. Open MIDI settings to connect IAC Driver.',
+        });
+        return;
+      }
       const pcs = getTargetsPitchClasses(targets);
       const root = getTargetRootPc(targets[0]);
       const midiNotes = voiceChord(pcs, root, state.progression.octave);
@@ -95,7 +142,7 @@ export function App({ synth: injectedSynth }: AppProps) {
 
   // Sync volume & live playback config
   useEffect(() => {
-    synthRef.current?.setVolume(state.volume);
+    compositeSynthRef.current?.setVolume(state.volume);
   }, [state.volume]);
 
   useEffect(() => {
@@ -106,15 +153,45 @@ export function App({ synth: injectedSynth }: AppProps) {
     });
   }, [state.progression.bpm, state.loop, state.progression.octave]);
 
-  // Stop scheduler on unmount
+  // Subscribe to Web MIDI updates and manage internal engine lifecycle
   useEffect(() => {
     mountedRef.current = true;
+
+    if (ownsMidiEngineRef.current && internalMidiDisposedRef.current) {
+      const freshMidiEngine = new WebMidiOutputEngine();
+      const freshComposite = new CompositeSynth(sineSynthRef.current!, freshMidiEngine, {
+        mode: outputModeRef.current,
+      });
+      midiEngineRef.current = freshMidiEngine;
+      compositeSynthRef.current = freshComposite;
+      schedulerRef.current = new ProgressionScheduler(freshComposite);
+      freshComposite.setVolume(volumeRef.current);
+      internalMidiDisposedRef.current = false;
+    } else if (injectedMidiEngine && midiEngineRef.current !== injectedMidiEngine) {
+      midiEngineRef.current = injectedMidiEngine;
+      const nextComposite = new CompositeSynth(sineSynthRef.current!, injectedMidiEngine, {
+        mode: outputModeRef.current,
+      });
+      compositeSynthRef.current = nextComposite;
+      schedulerRef.current = new ProgressionScheduler(nextComposite);
+      nextComposite.setVolume(volumeRef.current);
+    }
+
+    const activeMidiEngine = midiEngineRef.current!;
+    setMidiSnapshot(activeMidiEngine.getSnapshot());
+    const unsubscribeMidi = activeMidiEngine.subscribe(setMidiSnapshot);
+
     return () => {
       mountedRef.current = false;
       playRequestIdRef.current += 1;
       schedulerRef.current?.stop(false);
+      unsubscribeMidi();
+      if (ownsMidiEngineRef.current) {
+        activeMidiEngine.dispose();
+        internalMidiDisposedRef.current = true;
+      }
     };
-  }, []);
+  }, [injectedMidiEngine]);
 
   const stopPlayback = useCallback(() => {
     playRequestIdRef.current += 1;
@@ -124,8 +201,16 @@ export function App({ synth: injectedSynth }: AppProps) {
 
   const startPlayback = useCallback(async () => {
     if (state.progression.steps.length === 0) return;
+    const synth = compositeSynthRef.current!;
+    if (synth.getMode() === 'midi' && !midiEngineRef.current?.hasSelectedPort()) {
+      dispatch({
+        type: 'SET_NOTICE',
+        notice: 'No MIDI output port connected. Open MIDI settings to connect IAC Driver.',
+      });
+      return;
+    }
+
     const requestId = ++playRequestIdRef.current;
-    const synth = synthRef.current!;
     const ready = await synth.ensureReady();
     if (!mountedRef.current || playRequestIdRef.current !== requestId) return;
     if (!ready) {
@@ -180,6 +265,9 @@ export function App({ synth: injectedSynth }: AppProps) {
       }
 
       if (event.key === 'Escape') {
+        if (midiOpenRef.current) {
+          return;
+        }
         shiftStagingActiveRef.current = false;
         if (state.isPlaying || schedulerRef.current?.isRunning()) {
           stopPlayback();
@@ -311,6 +399,69 @@ export function App({ synth: injectedSynth }: AppProps) {
     }
   }, [state.progression, dispatch]);
 
+  const handleExportMidi = useCallback(() => {
+    if (state.progression.steps.length === 0) return;
+    const result = downloadProgressionMidi(state.progression, {
+      channel: midiSnapshot.channel,
+      velocity: midiSnapshot.velocity,
+    });
+    if (result.ok) {
+      const count = state.progression.steps.length;
+      dispatch({
+        type: 'SET_NOTICE',
+        notice: `Exported "${result.filename}" (${count} ${count === 1 ? 'step' : 'steps'}).`,
+      });
+    } else {
+      dispatch({
+        type: 'SET_NOTICE',
+        notice: result.error ?? 'Failed to export MIDI file.',
+      });
+    }
+  }, [state.progression, midiSnapshot.channel, midiSnapshot.velocity, dispatch]);
+
+  const handleOutputModeChange = useCallback(
+    (nextMode: AudioOutputMode) => {
+      if (nextMode !== 'sine' && !midiEngineRef.current?.isSupported()) {
+        return;
+      }
+      stopPlayback();
+      compositeSynthRef.current?.setMode(nextMode);
+      setOutputMode(nextMode);
+    },
+    [stopPlayback]
+  );
+
+  const handleMidiConnect = useCallback(() => {
+    void midiEngineRef.current?.connect();
+  }, []);
+
+  const handleMidiPortChange = useCallback((portId: string | null) => {
+    midiEngineRef.current?.setPortId(portId);
+  }, []);
+
+  const handleMidiChannelChange = useCallback((channel: number) => {
+    midiEngineRef.current?.setChannel(channel);
+  }, []);
+
+  const handleMidiVelocityChange = useCallback((velocity: number) => {
+    midiEngineRef.current?.setVelocity(velocity);
+  }, []);
+
+  const handleMidiPanic = useCallback(() => {
+    stopPlayback();
+    compositeSynthRef.current?.stopAll();
+    midiEngineRef.current?.panic();
+    dispatch({ type: 'SET_NOTICE', notice: 'MIDI Panic: All Notes Off sent.' });
+  }, [stopPlayback, dispatch]);
+
+  const handleToggleMidi = useCallback(() => {
+    setMidiOpen((prev) => !prev);
+  }, []);
+
+  const handleCloseMidi = useCallback(() => {
+    setMidiOpen(false);
+  }, []);
+
   return (
     <div className="studio-shell">
       <HeaderBar
@@ -335,6 +486,19 @@ export function App({ synth: injectedSynth }: AppProps) {
           dispatch({ type: 'DELETE_SAVED', id });
         }}
         onCopyLink={() => void handleCopyLink()}
+        onExportMidi={handleExportMidi}
+        canExportMidi={state.progression.steps.length > 0}
+        midiOpen={midiOpen}
+        midiSnapshot={midiSnapshot}
+        outputMode={outputMode}
+        onToggleMidi={handleToggleMidi}
+        onCloseMidi={handleCloseMidi}
+        onOutputModeChange={handleOutputModeChange}
+        onMidiConnect={handleMidiConnect}
+        onMidiPortChange={handleMidiPortChange}
+        onMidiChannelChange={handleMidiChannelChange}
+        onMidiVelocityChange={handleMidiVelocityChange}
+        onMidiPanic={handleMidiPanic}
       />
 
       <main className="studio-main">
