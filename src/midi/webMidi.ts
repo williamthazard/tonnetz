@@ -15,15 +15,17 @@ export interface MidiPortInfo {
   connection: string;
 }
 
-export interface MidiOutputLike {
+export interface MidiOutputPortLike {
   id: string;
   name?: string | null;
   manufacturer?: string | null;
   state?: string;
   connection?: string;
-  send: (data: number[] | Uint8Array, timestamp?: number) => void;
+  send: (data: number[], timestamp?: number) => void;
   clear?: () => void;
 }
+
+export type MidiOutputLike = MidiOutputPortLike;
 
 export interface MidiPortMapLike<T> {
   forEach: (callback: (value: T, key: string) => void) => void;
@@ -40,8 +42,8 @@ export interface MidiConnectionEventLike {
 }
 
 export interface MidiAccessLike {
-  outputs: MidiPortMapLike<MidiOutputLike>;
-  onstatechange: ((event: MidiConnectionEventLike) => void) | null;
+  readonly outputs: MidiPortMapLike<MidiOutputPortLike>;
+  onstatechange: ((this: never, event: never) => unknown) | null;
 }
 
 export interface WebMidiNavigatorLike {
@@ -92,9 +94,7 @@ const DEFAULT_DURATION_MS = 900;
 const IAC_DRIVER_PATTERN = /iac\s*driver/i;
 
 function getDefaultNavigator(): WebMidiNavigatorLike | undefined {
-  return typeof navigator !== 'undefined'
-    ? (navigator as unknown as WebMidiNavigatorLike)
-    : undefined;
+  return typeof navigator !== 'undefined' ? navigator : undefined;
 }
 
 /** Returns true when the provided (or global) navigator exposes requestMIDIAccess. */
@@ -205,6 +205,14 @@ export class WebMidiOutputEngine {
       return isWebMidiSupported(this.deps.navigator);
     }
     return isWebMidiSupported();
+  }
+
+  hasSelectedPort(): boolean {
+    if (this.disposed || this.connectionState !== 'connected' || !this.selectedPortId) {
+      return false;
+    }
+    const output = this.outputsById.get(this.selectedPortId);
+    return Boolean(output && output.state !== 'disconnected');
   }
 
   getSnapshot(): WebMidiSnapshot {
@@ -345,6 +353,9 @@ export class WebMidiOutputEngine {
   }
 
   setPortId(portId: string | null): void {
+    if (this.disposed) {
+      return;
+    }
     if (portId !== null && !this.outputsById.has(portId)) {
       return;
     }
@@ -357,6 +368,9 @@ export class WebMidiOutputEngine {
   }
 
   setChannel(channel: number): void {
+    if (this.disposed) {
+      return;
+    }
     const clamped = clampChannel(channel);
     if (clamped === null || clamped === this.channel) {
       return;
@@ -367,6 +381,9 @@ export class WebMidiOutputEngine {
   }
 
   setVelocity(velocity: number): void {
+    if (this.disposed) {
+      return;
+    }
     if (typeof velocity !== 'number' || !isFinite(velocity)) {
       return;
     }

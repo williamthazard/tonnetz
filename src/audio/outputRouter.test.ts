@@ -4,8 +4,25 @@ import type { ScheduledHandle, SynthEngine } from './synth';
 import type { ProgressionStep } from '../music/types';
 import { CompositeSynth, type MidiOutputEngineLike } from './outputRouter';
 
-function createMockSineSynth(initialTime = 0, available = true) {
-  let currentTime = initialTime;
+interface MockSineOptions {
+  initialTime?: number;
+  available?: boolean;
+  ensureReadyResult?: boolean;
+  throwWhenUnavailable?: boolean;
+}
+
+function createMockSineSynth(
+  initialTimeOrOptions: number | MockSineOptions = 0,
+  availableArg = true
+) {
+  const options: MockSineOptions =
+    typeof initialTimeOrOptions === 'number'
+      ? { initialTime: initialTimeOrOptions, available: availableArg }
+      : initialTimeOrOptions;
+  let currentTime = options.initialTime ?? 0;
+  const available = options.available ?? true;
+  const ensureReadyResult = options.ensureReadyResult ?? available;
+  const throwWhenUnavailable = options.throwWhenUnavailable ?? false;
   const scheduled: Array<{
     midiNotes: number[];
     startTime: number;
@@ -14,12 +31,24 @@ function createMockSineSynth(initialTime = 0, available = true) {
   }> = [];
 
   const synth: SynthEngine = {
-    ensureReady: vi.fn().mockResolvedValue(available),
+    ensureReady: vi.fn().mockResolvedValue(ensureReadyResult),
     isAvailable: vi.fn(() => available),
-    getCurrentTime: vi.fn(() => currentTime),
+    getCurrentTime: vi.fn(() => {
+      if (throwWhenUnavailable && !available) {
+        throw new Error('WebAudio unavailable');
+      }
+      return currentTime;
+    }),
     setVolume: vi.fn(),
-    playAudition: vi.fn(),
+    playAudition: vi.fn(() => {
+      if (throwWhenUnavailable && !available) {
+        throw new Error('WebAudio unavailable');
+      }
+    }),
     scheduleChord: vi.fn((midiNotes, startTime, durationSec): ScheduledHandle => {
+      if (throwWhenUnavailable && !available) {
+        throw new Error('WebAudio unavailable');
+      }
       const cancel = vi.fn();
       scheduled.push({
         midiNotes: [...midiNotes],
@@ -29,7 +58,11 @@ function createMockSineSynth(initialTime = 0, available = true) {
       });
       return { cancel };
     }),
-    stopAll: vi.fn(),
+    stopAll: vi.fn(() => {
+      if (throwWhenUnavailable && !available) {
+        throw new Error('WebAudio unavailable');
+      }
+    }),
   };
 
   return {
@@ -41,12 +74,37 @@ function createMockSineSynth(initialTime = 0, available = true) {
   };
 }
 
-function createMockMidiEngine() {
+interface MockMidiEngineOptions {
+  supported?: boolean;
+  hasSelectedPort?: boolean;
+  useSnapshotOnly?: boolean;
+  connectionState?: 'unsupported' | 'disconnected' | 'connecting' | 'connected' | 'denied';
+  selectedPortId?: string | null;
+}
+
+function createMockMidiEngine(options: MockMidiEngineOptions = {}) {
   const auditionHandles: Array<{ cancel: ReturnType<typeof vi.fn> }> = [];
   const scheduledHandles: Array<{ cancel: ReturnType<typeof vi.fn> }> = [];
+  const supported = options.supported ?? true;
+  const hasPort = options.hasSelectedPort ?? true;
+  const selectedPortId =
+    options.selectedPortId !== undefined ? options.selectedPortId : hasPort ? 'p1' : null;
+  const connectionState =
+    options.connectionState ?? (!supported ? 'unsupported' : hasPort ? 'connected' : 'disconnected');
 
   const engine: MidiOutputEngineLike = {
-    isSupported: vi.fn(() => true),
+    isSupported: vi.fn(() => supported),
+    ...(options.useSnapshotOnly
+      ? {
+          getSnapshot: vi.fn(() => ({
+            supported,
+            connectionState,
+            selectedPortId,
+          })),
+        }
+      : {
+          hasSelectedPort: vi.fn(() => hasPort),
+        }),
     playNotes: vi.fn(() => {
       const cancel = vi.fn();
       auditionHandles.push({ cancel });
@@ -241,5 +299,84 @@ describe('CompositeSynth', () => {
     router.playAudition([60, 64, 67]);
     router.setMode('midi');
     expect(sineMock.synth.stopAll).toHaveBeenCalledTimes(1);
+  });
+
+  it('reflects midi support in isAvailable() when in midi mode', async () => {
+    const sineMock = createMockSineSynth({ available: true });
+    const unsupportedMidi = createMockMidiEngine({ supported: false, hasSelectedPort: false });
+    const router = new CompositeSynth(sineMock.synth, unsupportedMidi.engine, { mode: 'midi' });
+
+    expect(router.isAvailable()).toBe(false);
+    expect(await router.ensureReady()).toBe(true);
+    expect(sineMock.synth.ensureReady).not.toHaveBeenCalled();
+  });
+
+  it('succeeds in both mode when sine fails ensureReady() if a MIDI output port is connected and skips unavailable sine calls', async () => {
+    const sineMock = createMockSineSynth({
+      available: false,
+      ensureReadyResult: false,
+      throwWhenUnavailable: true,
+    });
+    const midiMock = createMockMidiEngine({ supported: true, hasSelectedPort: true });
+    const router = new CompositeSynth(sineMock.synth, midiMock.engine, {
+      mode: 'both',
+      getNowMs: () => 2_000,
+    });
+
+    expect(await router.ensureReady()).toBe(true);
+    expect(router.isAvailable()).toBe(true);
+
+    expect(() => router.playAudition([60, 64, 67], 0.5)).not.toThrow();
+    expect(sineMock.synth.playAudition).not.toHaveBeenCalled();
+    expect(midiMock.engine.playNotes).toHaveBeenCalledWith([60, 64, 67], 500);
+
+    const handle = router.scheduleChord([60, 64, 67], 2.25, 0.6);
+    expect(sineMock.synth.scheduleChord).not.toHaveBeenCalled();
+    expect(sineMock.synth.getCurrentTime).not.toHaveBeenCalled();
+    expect(midiMock.engine.scheduleNotes).toHaveBeenCalledWith([60, 64, 67], 250, 600);
+
+    handle.cancel();
+    expect(midiMock.scheduledHandles[0].cancel).toHaveBeenCalledTimes(1);
+    expect(() => router.stopAll()).not.toThrow();
+    expect(midiMock.engine.stopAll).toHaveBeenCalledTimes(1);
+  });
+
+  it('succeeds in both mode when sine is blocked on autoplay (available=true, ensureReady=false) and MIDI port is connected via getSnapshot fallback', async () => {
+    const sineMock = createMockSineSynth({ available: true, ensureReadyResult: false });
+    const midiMock = createMockMidiEngine({
+      supported: true,
+      useSnapshotOnly: true,
+      connectionState: 'connected',
+      selectedPortId: 'p2',
+    });
+    const router = new CompositeSynth(sineMock.synth, midiMock.engine, { mode: 'both' });
+
+    expect(await router.ensureReady()).toBe(true);
+    expect(router.isAvailable()).toBe(true);
+  });
+
+  it('returns false from ensureReady() in both mode when sine fails AND no MIDI port is connected, matching sineSynth.isAvailable()', async () => {
+    const unavailableSine = createMockSineSynth({ available: false, ensureReadyResult: false });
+    const disconnectedMidi = createMockMidiEngine({ supported: true, hasSelectedPort: false });
+    const unavailableRouter = new CompositeSynth(unavailableSine.synth, disconnectedMidi.engine, {
+      mode: 'both',
+    });
+
+    expect(await unavailableRouter.ensureReady()).toBe(false);
+    expect(unavailableRouter.isAvailable()).toBe(false);
+
+    const blockedSine = createMockSineSynth({ available: true, ensureReadyResult: false });
+    const snapshotDisconnectedMidi = createMockMidiEngine({
+      supported: true,
+      useSnapshotOnly: true,
+      connectionState: 'connected',
+      selectedPortId: null,
+    });
+    const blockedRouter = new CompositeSynth(blockedSine.synth, snapshotDisconnectedMidi.engine, {
+      mode: 'both',
+    });
+
+    expect(await blockedRouter.ensureReady()).toBe(false);
+    expect(blockedRouter.isAvailable()).toBe(true);
   });
 });

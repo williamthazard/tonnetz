@@ -6,6 +6,8 @@ import {
   type MidiAccessLike,
   type MidiConnectionEventLike,
   type MidiOutputLike,
+  type MidiOutputPortLike,
+  type WebMidiNavigatorLike,
 } from './webMidi';
 
 interface MockMidiOutput extends MidiOutputLike {
@@ -37,13 +39,17 @@ function createMockOutput(
   };
 }
 
+interface MockMidiAccess extends MidiAccessLike {
+  onstatechange: ((event: MidiConnectionEventLike) => void) | null;
+}
+
 function createMockMidiAccess(initialOutputs: MockMidiOutput[] = []) {
   const outputs = new Map<string, MockMidiOutput>();
   for (const out of initialOutputs) {
     outputs.set(out.id, out);
   }
 
-  const access: MidiAccessLike = {
+  const access: MockMidiAccess = {
     outputs,
     onstatechange: null,
   };
@@ -441,5 +447,90 @@ describe('WebMidiOutputEngine', () => {
     expect(mock.access.onstatechange).toBeNull();
     engine.playNotes([60], 200, 96);
     expect(iac.sent).toHaveLength(4);
+  });
+
+  it('keeps Web MIDI interfaces strictly assignable from real DOM types without casts', () => {
+    const domNavCheck: WebMidiNavigatorLike | undefined =
+      typeof navigator !== 'undefined' ? navigator : undefined;
+    const domWindowNavCheck: WebMidiNavigatorLike | undefined =
+      typeof window !== 'undefined' ? window.navigator : undefined;
+    const checkDomAccess = (access: MIDIAccess): MidiAccessLike => access;
+    const checkDomOutput = (output: MIDIOutput): MidiOutputPortLike => output;
+
+    expect(domNavCheck).toBe(typeof navigator !== 'undefined' ? navigator : undefined);
+    expect(domWindowNavCheck).toBe(typeof window !== 'undefined' ? window.navigator : undefined);
+    expect(typeof checkDomAccess).toBe('function');
+    expect(typeof checkDomOutput).toBe('function');
+  });
+
+  it('deduplicates duplicate pitches within a single playNotes call', async () => {
+    const iac = createMockOutput('p2', 'IAC Driver Bus 1');
+    const mock = createMockMidiAccess([iac]);
+    const engine = new WebMidiOutputEngine({
+      requestMIDIAccess: vi.fn().mockResolvedValue(mock.access),
+    });
+    await engine.connect();
+
+    engine.playNotes([60, 60], 300, 90);
+    expect(iac.sent).toEqual([[0x90, 60, 90]]);
+
+    vi.advanceTimersByTime(300);
+    expect(iac.sent).toEqual([
+      [0x90, 60, 90],
+      [0x80, 60, 0],
+    ]);
+  });
+
+  it('tracks hasSelectedPort() across connect, port changes, disconnect, and dispose', async () => {
+    const iac = createMockOutput('p2', 'IAC Driver Bus 1');
+    const mock = createMockMidiAccess([iac]);
+    const engine = new WebMidiOutputEngine({
+      requestMIDIAccess: vi.fn().mockResolvedValue(mock.access),
+    });
+
+    expect(engine.hasSelectedPort()).toBe(false);
+    await engine.connect();
+    expect(engine.hasSelectedPort()).toBe(true);
+
+    engine.setPortId(null);
+    expect(engine.hasSelectedPort()).toBe(false);
+
+    engine.setPortId('p2');
+    expect(engine.hasSelectedPort()).toBe(true);
+
+    mock.outputs.delete('p2');
+    mock.triggerStateChange();
+    expect(engine.hasSelectedPort()).toBe(false);
+
+    mock.outputs.set('p2', iac);
+    mock.triggerStateChange();
+    expect(engine.hasSelectedPort()).toBe(true);
+
+    engine.dispose();
+    expect(engine.hasSelectedPort()).toBe(false);
+  });
+
+  it('ignores setPortId, setChannel, and setVelocity after dispose()', async () => {
+    const iac = createMockOutput('p2', 'IAC Driver Bus 1');
+    const mock = createMockMidiAccess([iac]);
+    const engine = new WebMidiOutputEngine({
+      requestMIDIAccess: vi.fn().mockResolvedValue(mock.access),
+    });
+    await engine.connect();
+
+    const listener = vi.fn();
+    engine.subscribe(listener);
+    engine.dispose();
+
+    engine.setPortId(null);
+    engine.setChannel(7);
+    engine.setVelocity(42);
+
+    expect(engine.getSnapshot()).toMatchObject({
+      selectedPortId: 'p2',
+      channel: 1,
+      velocity: 96,
+    });
+    expect(listener).not.toHaveBeenCalled();
   });
 });

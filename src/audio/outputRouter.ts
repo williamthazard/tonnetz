@@ -1,10 +1,12 @@
-import type { ScheduledMidiHandle } from '../midi/webMidi';
+import type { ScheduledMidiHandle, WebMidiSnapshot } from '../midi/webMidi';
 import type { ScheduledHandle, SynthEngine } from './synth';
 
 export type AudioOutputMode = 'sine' | 'midi' | 'both';
 
 export interface MidiOutputEngineLike {
   isSupported?: () => boolean;
+  hasSelectedPort?: () => boolean;
+  getSnapshot?: () => Pick<WebMidiSnapshot, 'supported' | 'connectionState' | 'selectedPortId'>;
   playNotes: (
     midiNotes: readonly number[],
     durationMs?: number,
@@ -17,6 +19,34 @@ export interface MidiOutputEngineLike {
     velocity?: number
   ) => ScheduledMidiHandle;
   stopAll: () => void;
+}
+
+function isMidiSupported(midiEngine: MidiOutputEngineLike): boolean {
+  if (typeof midiEngine.isSupported === 'function') {
+    return Boolean(midiEngine.isSupported());
+  }
+  if (typeof midiEngine.getSnapshot === 'function') {
+    return Boolean(midiEngine.getSnapshot().supported);
+  }
+  return true;
+}
+
+function hasConnectedMidiPort(midiEngine: MidiOutputEngineLike): boolean {
+  if (!isMidiSupported(midiEngine)) {
+    return false;
+  }
+  if (typeof midiEngine.hasSelectedPort === 'function') {
+    return Boolean(midiEngine.hasSelectedPort());
+  }
+  if (typeof midiEngine.getSnapshot === 'function') {
+    const snapshot = midiEngine.getSnapshot();
+    return (
+      snapshot.supported &&
+      snapshot.connectionState === 'connected' &&
+      snapshot.selectedPortId !== null
+    );
+  }
+  return false;
 }
 
 export interface CompositeSynthOptions {
@@ -78,15 +108,19 @@ export class CompositeSynth implements SynthEngine {
     if (this.mode === 'midi') {
       return true;
     }
-    return this.sineSynth.ensureReady();
+    const sineOk = await this.sineSynth.ensureReady();
+    if (this.mode === 'sine') {
+      return sineOk;
+    }
+    return sineOk || hasConnectedMidiPort(this.midiEngine);
   }
 
   isAvailable(): boolean {
     if (this.mode === 'midi') {
-      return true;
+      return isMidiSupported(this.midiEngine);
     }
     if (this.mode === 'both') {
-      return this.sineSynth.isAvailable() || Boolean(this.midiEngine.isSupported?.() ?? true);
+      return this.sineSynth.isAvailable() || hasConnectedMidiPort(this.midiEngine);
     }
     return this.sineSynth.isAvailable();
   }
@@ -127,7 +161,7 @@ export class CompositeSynth implements SynthEngine {
         : DEFAULT_AUDITION_DURATION_SEC;
     const durationMs = Math.max(1, Math.round(effectiveDurationSec * 1000));
 
-    if (this.mode === 'both') {
+    if (this.mode === 'both' && this.sineSynth.isAvailable()) {
       this.triggerSineAudition(midiNotes, durationSec);
     }
 
@@ -158,7 +192,7 @@ export class CompositeSynth implements SynthEngine {
     const durationMs = Math.max(1, Math.round(safeDurationSec * 1000));
 
     let sineHandle: ScheduledHandle | null = null;
-    if (this.mode === 'both') {
+    if (this.mode === 'both' && this.sineSynth.isAvailable()) {
       this.sineActive = true;
       const sineStartTime = this.sineSynth.getCurrentTime() + leadSec;
       sineHandle = this.sineSynth.scheduleChord(midiNotes, sineStartTime, durationSec);
@@ -194,9 +228,12 @@ export class CompositeSynth implements SynthEngine {
       return;
     }
 
+    const shouldStopSine = this.sineActive || this.sineSynth.isAvailable();
     this.sineActive = false;
     this.midiActive = false;
-    this.sineSynth.stopAll();
+    if (shouldStopSine) {
+      this.sineSynth.stopAll();
+    }
     this.midiEngine.stopAll();
   }
 }
