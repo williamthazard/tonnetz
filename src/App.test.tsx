@@ -1,9 +1,10 @@
 import { StrictMode } from 'react';
-import { act, fireEvent, render, screen, waitFor } from '@testing-library/react';
+import { act, fireEvent, render, screen, waitFor, within } from '@testing-library/react';
 import userEvent from '@testing-library/user-event';
 import { afterEach, beforeAll, beforeEach, describe, expect, it, vi } from 'vitest';
 import { App } from './App';
 import type { SynthEngine } from './audio/synth';
+import { WebMidiOutputEngine, type MidiAccessLike, type MidiOutputPortLike } from './midi/webMidi';
 import { STARTER_PRESETS } from './music/presets';
 import { STORAGE_KEY, encodeProgressionHash } from './storage/progressions';
 
@@ -63,6 +64,31 @@ beforeAll(() => {
 });
 
 const originalClipboardDescriptor = Object.getOwnPropertyDescriptor(navigator, 'clipboard');
+const originalCreateObjectUrlDescriptor = Object.getOwnPropertyDescriptor(URL, 'createObjectURL');
+const originalRevokeObjectUrlDescriptor = Object.getOwnPropertyDescriptor(URL, 'revokeObjectURL');
+
+function restoreUrlMethod(
+  key: 'createObjectURL' | 'revokeObjectURL',
+  descriptor: PropertyDescriptor | undefined
+) {
+  if (descriptor) {
+    Object.defineProperty(URL, key, descriptor);
+  } else {
+    Reflect.deleteProperty(URL, key);
+  }
+}
+
+function readBlobBytes(blob: Blob): Promise<Uint8Array> {
+  if (typeof blob.arrayBuffer === 'function') {
+    return blob.arrayBuffer().then((buf) => new Uint8Array(buf));
+  }
+  return new Promise((resolve, reject) => {
+    const reader = new FileReader();
+    reader.onload = () => resolve(new Uint8Array(reader.result as ArrayBuffer));
+    reader.onerror = () => reject(reader.error ?? new Error('Failed to read Blob bytes.'));
+    reader.readAsArrayBuffer(blob);
+  });
+}
 
 describe('App end-to-end studio flow', () => {
   beforeEach(() => {
@@ -84,6 +110,8 @@ describe('App end-to-end studio flow', () => {
     } else {
       Reflect.deleteProperty(navigator, 'clipboard');
     }
+    restoreUrlMethod('createObjectURL', originalCreateObjectUrlDescriptor);
+    restoreUrlMethod('revokeObjectURL', originalRevokeObjectUrlDescriptor);
     vi.restoreAllMocks();
   });
 
@@ -655,5 +683,196 @@ describe('App end-to-end studio flow', () => {
     // Adding to progression records the slash chord label
     await user.click(screen.getByRole('button', { name: /\+ add chord/i }));
     expect(screen.getByTestId('step-card-0')).toHaveTextContent('Cmaj7/E');
+  });
+
+  it('exports a binary .mid audio/midi Blob starting with MThd and disables Export .mid when progression has 0 steps', async () => {
+    const user = userEvent.setup();
+    const synth = createStubSynth();
+    const capturedBlobs: Blob[] = [];
+    const createObjectUrlSpy = vi.fn((blob: Blob) => {
+      capturedBlobs.push(blob);
+      return 'blob:app-midi-export';
+    });
+    const revokeObjectUrlSpy = vi.fn();
+
+    Object.defineProperty(URL, 'createObjectURL', {
+      configurable: true,
+      writable: true,
+      value: createObjectUrlSpy,
+    });
+    Object.defineProperty(URL, 'revokeObjectURL', {
+      configurable: true,
+      writable: true,
+      value: revokeObjectUrlSpy,
+    });
+
+    const originalCreateElement = document.createElement.bind(document);
+    const createdAnchors: HTMLAnchorElement[] = [];
+    vi.spyOn(document, 'createElement').mockImplementation((tagName: string) => {
+      const element = originalCreateElement(tagName);
+      if (tagName.toLowerCase() === 'a') {
+        const anchor = element as HTMLAnchorElement;
+        anchor.click = vi.fn();
+        createdAnchors.push(anchor);
+      }
+      return element;
+    });
+
+    render(<App synth={synth} />);
+
+    const exportBtn = screen.getByRole('button', { name: /export \.mid/i });
+    expect(exportBtn).toBeEnabled();
+
+    await user.click(exportBtn);
+
+    expect(createObjectUrlSpy).toHaveBeenCalledTimes(1);
+    expect(revokeObjectUrlSpy).toHaveBeenCalledWith('blob:app-midi-export');
+    expect(capturedBlobs).toHaveLength(1);
+    expect(capturedBlobs[0].type).toBe('audio/midi');
+
+    const bytes = await readBlobBytes(capturedBlobs[0]);
+    expect(bytes.length).toBeGreaterThan(22);
+    expect(Array.from(bytes.slice(0, 4))).toEqual([0x4d, 0x54, 0x68, 0x64]);
+    expect(createdAnchors).toHaveLength(1);
+    expect(createdAnchors[0].download).toBe('Jazz-ii-V-I-7ths.mid');
+    expect(screen.getByText(/exported "Jazz-ii-V-I-7ths\.mid"/i)).toBeInTheDocument();
+
+    // Clearing progression disables Export .mid
+    await user.click(screen.getByRole('button', { name: /clear all/i }));
+    expect(exportBtn).toBeDisabled();
+  });
+
+  it('routes lattice chords to connected IAC Web MIDI output, preserves active C on Escape from popover, and stops notes on Panic', async () => {
+    const user = userEvent.setup();
+    const synth = createStubSynth();
+    const sentMessages: number[][] = [];
+    const iacOutput: MidiOutputPortLike = {
+      id: 'iac-bus-1',
+      name: 'IAC Driver Bus 1',
+      manufacturer: 'Apple Inc.',
+      state: 'connected',
+      connection: 'open',
+      send: vi.fn((data: number[]) => {
+        sentMessages.push([...data]);
+      }),
+      clear: vi.fn(),
+    };
+    const mockAccess: MidiAccessLike = {
+      outputs: new Map([['iac-bus-1', iacOutput]]),
+      onstatechange: null,
+    };
+    const midiEngine = new WebMidiOutputEngine({
+      requestMIDIAccess: vi.fn().mockResolvedValue(mockAccess),
+    });
+    await midiEngine.connect();
+
+    const playNotesSpy = vi.spyOn(midiEngine, 'playNotes');
+    const panicSpy = vi.spyOn(midiEngine, 'panic');
+    const disposeSpy = vi.spyOn(midiEngine, 'dispose');
+
+    const { unmount } = render(<App synth={synth} midiEngine={midiEngine} />);
+
+    const midiBtn = screen.getByRole('button', { name: /^midi$/i });
+    expect(midiBtn).toHaveAttribute('aria-expanded', 'false');
+    await user.click(midiBtn);
+    expect(midiBtn).toHaveAttribute('aria-expanded', 'true');
+
+    const dialog = screen.getByRole('dialog', { name: /ableton live midi settings/i });
+    expect(dialog).toBeInTheDocument();
+    expect(screen.getByLabelText(/output port/i)).toHaveValue('iac-bus-1');
+
+    const midiModeBtn = within(dialog).getByRole('button', { name: /^midi$/i });
+    await user.click(midiModeBtn);
+    expect(midiModeBtn).toHaveAttribute('aria-pressed', 'true');
+    expect(midiBtn.querySelector('.midi-status-dot.is-connected')).not.toBeNull();
+
+    // Click C major on the Tonnetz lattice -> closes popover (outside click) and sends MIDI Note On [60, 64, 67]
+    fireEvent.pointerDown(screen.getByTestId('t:0,0:M'), {
+      pointerId: 1,
+      pointerType: 'mouse',
+      button: 0,
+      shiftKey: false,
+    });
+
+    await waitFor(() => {
+      expect(playNotesSpy).toHaveBeenCalledWith([60, 64, 67], expect.any(Number));
+    });
+    expect(synth.playAudition).not.toHaveBeenCalled();
+    expect(sentMessages).toEqual([
+      [0x90, 60, 96],
+      [0x90, 64, 96],
+      [0x90, 67, 96],
+    ]);
+    expect(screen.getByRole('button', { name: 'Audition C' })).toBeInTheDocument();
+
+    // Reopen MIDI popover and press Escape -> closes popover without clearing C selection and restores focus to MIDI button
+    await user.click(midiBtn);
+    expect(screen.getByRole('dialog', { name: /ableton live midi settings/i })).toBeInTheDocument();
+    await user.keyboard('{Escape}');
+    expect(screen.queryByRole('dialog')).not.toBeInTheDocument();
+    expect(midiBtn).toHaveFocus();
+    expect(screen.getByRole('button', { name: 'Audition C' })).toBeInTheDocument();
+
+    // Reopen MIDI popover and click Panic -> stops active notes and sends All Notes Off
+    await user.click(midiBtn);
+    await user.click(screen.getByRole('button', { name: /panic \(all notes off\)/i }));
+    expect(panicSpy).toHaveBeenCalledTimes(1);
+    expect(sentMessages).toContainEqual([0x80, 60, 0]);
+    expect(sentMessages).toContainEqual([0x80, 64, 0]);
+    expect(sentMessages).toContainEqual([0x80, 67, 0]);
+    expect(sentMessages).toContainEqual([0xb0, 123, 0]);
+    expect(sentMessages).toContainEqual([0xb0, 64, 0]);
+
+    // Switching mode mid-playback stops playback cleanly before changing clock epoch
+    await user.click(screen.getByRole('button', { name: /▶ play/i }));
+    await waitFor(() => {
+      expect(screen.getByRole('button', { name: /■ stop/i })).toBeInTheDocument();
+    });
+    await user.click(midiBtn);
+    const openDialog = screen.getByRole('dialog', { name: /ableton live midi settings/i });
+    await user.click(within(openDialog).getByRole('button', { name: /^sine$/i }));
+    expect(screen.getByRole('button', { name: /▶ play/i })).toBeInTheDocument();
+
+    // Unmounting App with an injected midiEngine must NOT dispose the caller-owned engine
+    unmount();
+    expect(disposeSpy).not.toHaveBeenCalled();
+  });
+
+  it('surfaces an actionable notice when trying to play or audition in MIDI mode without a connected port', async () => {
+    const user = userEvent.setup();
+    const synth = createStubSynth();
+    const midiEngine = new WebMidiOutputEngine({
+      requestMIDIAccess: vi.fn().mockResolvedValue({
+        outputs: new Map(),
+        onstatechange: null,
+      }),
+    });
+
+    render(<App synth={synth} midiEngine={midiEngine} />);
+
+    await user.click(screen.getByRole('button', { name: /^midi$/i }));
+    const dialog = screen.getByRole('dialog', { name: /ableton live midi settings/i });
+    await user.click(within(dialog).getByRole('button', { name: /^midi$/i }));
+
+    // Click Play without a connected MIDI port
+    await user.click(screen.getByRole('button', { name: /▶ play/i }));
+    expect(
+      screen.getByText('No MIDI output port connected. Open MIDI settings to connect IAC Driver.')
+    ).toBeInTheDocument();
+    expect(screen.getByRole('button', { name: /▶ play/i })).toBeInTheDocument();
+    expect(synth.scheduleChord).not.toHaveBeenCalled();
+
+    // Dismiss notice, then click C major triangle -> also surfaces actionable notice
+    await user.click(screen.getByRole('button', { name: /dismiss message/i }));
+    fireEvent.pointerDown(screen.getByTestId('t:0,0:M'), {
+      pointerId: 1,
+      pointerType: 'mouse',
+      button: 0,
+      shiftKey: false,
+    });
+    expect(
+      screen.getByText('No MIDI output port connected. Open MIDI settings to connect IAC Driver.')
+    ).toBeInTheDocument();
+    expect(synth.playAudition).not.toHaveBeenCalled();
   });
 });
