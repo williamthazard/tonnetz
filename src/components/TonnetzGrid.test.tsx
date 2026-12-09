@@ -412,4 +412,47 @@ describe('TonnetzGrid', () => {
     expect(onReplaceTarget).toHaveBeenCalledTimes(3);
     expect(onReplaceTarget).toHaveBeenLastCalledWith({ kind: 'triangle', u: 0, v: 1, quality: 'm' });
   });
+
+  it('highlights the bass anchor triangle and bass root node only when 2+ targets are selected', () => {
+    const { container, rerender } = render(
+      <TonnetzGrid
+        lattice={lattice}
+        selection={[{ kind: 'triangle', u: 0, v: 1, quality: 'm' }]}
+        steps={[]}
+        playingStepIndex={null}
+        shiftHeld={false}
+        onReplaceTarget={vi.fn()}
+        onToggleTarget={vi.fn()}
+        onAddTarget={vi.fn()}
+        onQuickAddTarget={vi.fn()}
+      />
+    );
+
+    expect(screen.getByTestId('t:0,1:m')).not.toHaveClass('is-bass-anchor');
+    expect(screen.getByTestId('n:0,1')).not.toHaveClass('is-bass-root');
+    expect(container.querySelector('.tonnetz-bass-ring')).not.toBeInTheDocument();
+
+    rerender(
+      <TonnetzGrid
+        lattice={lattice}
+        selection={[
+          { kind: 'triangle', u: 0, v: 1, quality: 'm' },
+          { kind: 'triangle', u: 0, v: 0, quality: 'M' },
+        ]}
+        steps={[]}
+        playingStepIndex={null}
+        shiftHeld={false}
+        onReplaceTarget={vi.fn()}
+        onToggleTarget={vi.fn()}
+        onAddTarget={vi.fn()}
+        onQuickAddTarget={vi.fn()}
+      />
+    );
+
+    expect(screen.getByTestId('t:0,1:m')).toHaveClass('is-selected', 'is-bass-anchor');
+    expect(screen.getByTestId('t:0,0:M')).toHaveClass('is-selected');
+    expect(screen.getByTestId('t:0,0:M')).not.toHaveClass('is-bass-anchor');
+    expect(screen.getByTestId('n:0,1')).toHaveClass('is-bass-root');
+    expect(screen.getByTestId('n:0,1').querySelector('.tonnetz-bass-ring')).toBeInTheDocument();
+  });
 });

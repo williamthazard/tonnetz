@@ -62,7 +62,7 @@ export function identifyChord(
 ): ChordIdentity {
   const unique = Array.from(new Set(pitchClasses.map(normalizePc)));
   if (unique.length === 0) {
-    return { label: '—', root: null, pitchClasses: [], noteNames: [] };
+    return { label: '—', root: null, bass: null, pitchClasses: [], noteNames: [] };
   }
 
   const normalizedPref = preferredRoot !== null ? normalizePc(preferredRoot) : null;
@@ -72,6 +72,7 @@ export function identifyChord(
     return {
       label: PITCH_NAMES[pc],
       root: pc,
+      bass: pc,
       pitchClasses: [pc],
       noteNames: [PITCH_NAMES[pc]],
     };
@@ -86,6 +87,7 @@ export function identifyChord(
       return {
         label: `${PITCH_NAMES[root]}5`,
         root,
+        bass: root,
         pitchClasses: ordered,
         noteNames: ordered.map((pc) => PITCH_NAMES[pc]),
       };
@@ -93,6 +95,7 @@ export function identifyChord(
     return {
       label: `${PITCH_NAMES[root]} + ${PITCH_NAMES[other]}`,
       root,
+      bass: root,
       pitchClasses: ordered,
       noteNames: ordered.map((pc) => PITCH_NAMES[pc]),
     };
@@ -117,10 +120,17 @@ export function identifyChord(
   }
 
   if (bestMatch) {
-    const ordered = orderFromRoot(unique, bestMatch.root);
+    const bass =
+      normalizedPref !== null && unique.includes(normalizedPref)
+        ? normalizedPref
+        : bestMatch.root;
+    const baseLabel = `${PITCH_NAMES[bestMatch.root]}${bestMatch.suffix}`;
+    const label = bass !== bestMatch.root ? `${baseLabel}/${PITCH_NAMES[bass]}` : baseLabel;
+    const ordered = orderFromRoot(unique, bass);
     return {
-      label: `${PITCH_NAMES[bestMatch.root]}${bestMatch.suffix}`,
+      label,
       root: bestMatch.root,
+      bass,
       pitchClasses: ordered,
       noteNames: ordered.map((pc) => PITCH_NAMES[pc]),
     };
@@ -132,6 +142,7 @@ export function identifyChord(
   return {
     label: noteNames.join(' · '),
     root: fallbackRoot,
+    bass: fallbackRoot,
     pitchClasses: ordered,
     noteNames,
   };
@@ -139,7 +150,7 @@ export function identifyChord(
 
 export function describeTargets(targets: readonly SelectionTarget[]): ChordIdentity {
   if (targets.length === 0) {
-    return { label: '—', root: null, pitchClasses: [], noteNames: [] };
+    return { label: '—', root: null, bass: null, pitchClasses: [], noteNames: [] };
   }
   const pcs = getTargetsPitchClasses(targets);
   const preferredRoot = getTargetRootPc(targets[0]);

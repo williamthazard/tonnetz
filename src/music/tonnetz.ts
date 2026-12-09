@@ -263,3 +263,8 @@ export function voiceChord(
 export function midiToFreq(midi: number): number {
   return 440 * Math.pow(2, (midi - 69) / 12);
 }
+
+export function midiToNoteName(midi: number): string {
+  const octave = Math.floor(midi / 12) - 1;
+  return `${PITCH_NAMES[normalizePc(midi)]}${octave}`;
+}

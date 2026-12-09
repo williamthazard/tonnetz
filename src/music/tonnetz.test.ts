@@ -7,6 +7,7 @@ import {
   getTargetsPitchClasses,
   isValidTarget,
   midiToFreq,
+  midiToNoteName,
   nodeId,
   pitchClassAt,
   targetKey,
@@ -101,5 +102,11 @@ describe('tonnetz geometry and voicing', () => {
     // A4 = 440 Hz, C4 ≈ 261.6256 Hz
     expect(midiToFreq(69)).toBeCloseTo(440, 6);
     expect(midiToFreq(60)).toBeCloseTo(261.625565, 4);
+
+    expect(midiToNoteName(53)).toBe('F3');
+    expect(midiToNoteName(57)).toBe('A3');
+    expect(midiToNoteName(60)).toBe('C4');
+    expect(midiToNoteName(64)).toBe('E4');
+    expect(midiToNoteName(72)).toBe('C5');
   });
 });

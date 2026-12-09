@@ -141,7 +141,7 @@ describe('App end-to-end studio flow', () => {
     const synth = createStubSynth();
     render(<App synth={synth} />);
     fireEvent.keyDown(window, { key: 'Shift' });
-    expect(screen.getByText(/shift held — click silently, release to play/i)).toBeInTheDocument();
+    expect(screen.getByText(/shift held — 1st click sets bass, release to play/i)).toBeInTheDocument();
 
     fireEvent.pointerDown(screen.getByTestId('t:0,0:M'), {
       pointerId: 1,
@@ -609,5 +609,51 @@ describe('App end-to-end studio flow', () => {
     });
     expect(synth.ensureReady).toHaveBeenCalledTimes(1);
     expect(synth.playAudition).not.toHaveBeenCalled();
+  });
+
+  it('displays slash chord label, voiced octave chips with bass tag, and lattice bass anchor when layering Em then C', async () => {
+    const user = userEvent.setup();
+    const synth = createStubSynth();
+    render(<App synth={synth} />);
+
+    await user.click(screen.getByRole('button', { name: /clear all/i }));
+
+    // Stage Em first, then C -> Cmaj7/E voiced as E4 (bass), G4, B4, C5
+    fireEvent.keyDown(window, { key: 'Shift' });
+    fireEvent.pointerDown(screen.getByTestId('t:0,1:m'), {
+      pointerId: 1,
+      pointerType: 'mouse',
+      button: 0,
+      shiftKey: true,
+    });
+    fireEvent.pointerDown(screen.getByTestId('t:0,0:M'), {
+      pointerId: 1,
+      pointerType: 'mouse',
+      button: 0,
+      shiftKey: true,
+    });
+    fireEvent.keyUp(window, { key: 'Shift' });
+
+    expect(screen.getByRole('button', { name: 'Audition Cmaj7/E' })).toBeInTheDocument();
+    expect(screen.getByTestId('t:0,1:m')).toHaveClass('is-selected', 'is-bass-anchor');
+    expect(screen.getByTestId('n:0,1')).toHaveClass('is-bass-root');
+
+    const chipContainer = screen.getByLabelText('Selected notes');
+    const chips = Array.from(chipContainer.querySelectorAll('.note-chip'));
+    expect(chips.map((el) => el.textContent)).toEqual(['E4bass', 'G4', 'B4', 'C5']);
+    expect(chips[0]).toHaveClass('is-bass');
+
+    await waitFor(() => {
+      expect(synth.playAudition).toHaveBeenCalledWith([64, 67, 71, 72]);
+    });
+
+    // Shifting Octave to +1 updates voiced chips live
+    await user.click(screen.getByRole('button', { name: '+1' }));
+    const shiftedChips = Array.from(chipContainer.querySelectorAll('.note-chip'));
+    expect(shiftedChips.map((el) => el.textContent)).toEqual(['E5bass', 'G5', 'B5', 'C6']);
+
+    // Adding to progression records the slash chord label
+    await user.click(screen.getByRole('button', { name: /\+ add chord/i }));
+    expect(screen.getByTestId('step-card-0')).toHaveTextContent('Cmaj7/E');
   });
 });

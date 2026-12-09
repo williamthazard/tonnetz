@@ -67,6 +67,34 @@ describe('chord recognition', () => {
     const result = identifyChord([0, 1, 6, 7], 0);
     expect(result.label).toBe('C · C# · F# · G');
     expect(result.root).toBe(0);
+    expect(result.bass).toBe(0);
     expect(result.noteNames).toEqual(['C', 'C#', 'F#', 'G']);
+  });
+
+  it('names inverted multi-triangle selections with slash bass and bass-ordered noteNames', () => {
+    const cmaj7OverE = describeTargets([
+      { kind: 'triangle', u: 0, v: 1, quality: 'm' }, // Em first
+      { kind: 'triangle', u: 0, v: 0, quality: 'M' }, // C second
+    ]);
+    expect(cmaj7OverE.label).toBe('Cmaj7/E');
+    expect(cmaj7OverE.root).toBe(0);
+    expect(cmaj7OverE.bass).toBe(4);
+    expect(cmaj7OverE.noteNames).toEqual(['E', 'G', 'B', 'C']);
+
+    const cmaj9OverG = describeTargets([
+      { kind: 'triangle', u: 1, v: 0, quality: 'M' }, // G first
+      { kind: 'triangle', u: 0, v: 0, quality: 'M' }, // C second
+    ]);
+    expect(cmaj9OverG.label).toBe('Cmaj9/G');
+    expect(cmaj9OverG.root).toBe(0);
+    expect(cmaj9OverG.bass).toBe(7);
+
+    const g7OverF = describeTargets([
+      { kind: 'node', u: 3, v: -1 }, // F node first
+      { kind: 'triangle', u: 1, v: 0, quality: 'M' }, // G second
+    ]);
+    expect(g7OverF.label).toBe('G7/F');
+    expect(g7OverF.root).toBe(7);
+    expect(g7OverF.bass).toBe(5);
   });
 });

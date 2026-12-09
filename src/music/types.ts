@@ -51,6 +51,7 @@ export type SelectionTarget =
 export interface ChordIdentity {
   label: string;
   root: number | null;
+  bass: number | null;
   pitchClasses: number[];
   noteNames: string[];
 }

@@ -13,6 +13,7 @@ import {
   buildTonnetzLattice,
   getTargetRootPc,
   getTargetsPitchClasses,
+  midiToNoteName,
   targetKey,
   voiceChord,
 } from './music/tonnetz';
@@ -61,6 +62,12 @@ export function App({ synth: injectedSynth }: AppProps) {
   selectionRef.current = state.selection;
 
   const activeChord = useMemo(() => describeTargets(state.selection), [state.selection]);
+  const activeVoicedNotes = useMemo(() => {
+    if (state.selection.length === 0) return [];
+    const pcs = getTargetsPitchClasses(state.selection);
+    const root = getTargetRootPc(state.selection[0]);
+    return voiceChord(pcs, root, state.progression.octave).map(midiToNoteName);
+  }, [state.selection, state.progression.octave]);
 
   const auditionTargets = useCallback(
     (targets: readonly SelectionTarget[]) => {
@@ -361,6 +368,7 @@ export function App({ synth: injectedSynth }: AppProps) {
 
         <ActiveChordBar
           chord={activeChord}
+          voicedNotes={activeVoicedNotes}
           targetCount={state.selection.length}
           shiftHeld={state.shiftHeld}
           onAddChord={() => dispatch({ type: 'ADD_ACTIVE_CHORD' })}

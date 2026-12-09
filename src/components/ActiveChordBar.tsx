@@ -2,6 +2,7 @@ import type { ChordIdentity } from '../music/types';
 
 export interface ActiveChordBarProps {
   chord: ChordIdentity;
+  voicedNotes: readonly string[];
   targetCount: number;
   shiftHeld: boolean;
   onAddChord: () => void;
@@ -11,6 +12,7 @@ export interface ActiveChordBarProps {
 
 export function ActiveChordBar({
   chord,
+  voicedNotes,
   targetCount,
   shiftHeld,
   onAddChord,
@@ -33,15 +35,24 @@ export function ActiveChordBar({
         </button>
 
         <div className="note-chips" aria-label="Selected notes">
-          {chord.noteNames.length > 0 ? (
-            chord.noteNames.map((note) => (
-              <span key={note} className="note-chip">
+          {voicedNotes.length > 0 ? (
+            voicedNotes.map((note, index) => (
+              <span
+                key={`${note}-${index}`}
+                className={`note-chip ${index === 0 && voicedNotes.length > 1 ? 'is-bass' : ''}`}
+                title={
+                  index === 0 && voicedNotes.length > 1
+                    ? 'Bass note (set by first selected triangle or note)'
+                    : undefined
+                }
+              >
                 {note}
+                {index === 0 && voicedNotes.length > 1 && <span className="bass-tag">bass</span>}
               </span>
             ))
           ) : (
             <span className="chord-hint">
-              Click a triangle or note — hold <kbd>Shift</kbd> to stage multi-triangle chords silently (plays on release)
+              Click a triangle or note — hold <kbd>Shift</kbd> to stage chords silently (1st click sets bass, plays on release)
             </span>
           )}
         </div>
@@ -49,7 +60,7 @@ export function ActiveChordBar({
 
       <div className="active-chord-actions">
         <span className={`shift-indicator ${shiftHeld ? 'is-active' : ''}`}>
-          {shiftHeld ? 'Shift held — click silently, release to play' : 'Hold Shift to stage chord'}
+          {shiftHeld ? 'Shift held — 1st click sets bass, release to play' : 'Hold Shift to stage chord'}
         </span>
 
         <button

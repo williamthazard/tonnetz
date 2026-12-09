@@ -312,6 +312,11 @@ body,
   stroke-width: 2.2;
 }
 
+.tonnetz-triangle.is-selected.is-bass-anchor polygon {
+  stroke: #fde68a;
+  stroke-width: 2.8;
+}
+
 .tonnetz-triangle.is-playing polygon {
   fill: var(--playing-fill);
   stroke: var(--playing-stroke);
@@ -358,6 +363,12 @@ body,
   fill: #0369a1;
   stroke: #7dd3fc;
   stroke-width: 2.4;
+}
+
+.tonnetz-bass-ring {
+  stroke: #fde68a;
+  stroke-width: 2;
+  stroke-dasharray: 3 2;
 }
 
 .tonnetz-node.is-playing .tonnetz-node-dot {
@@ -465,6 +476,20 @@ body,
   font-size: 0.8rem;
   font-weight: 600;
   color: #cbd5e1;
+}
+
+.note-chip.is-bass {
+  background: #0c2a42;
+  border-color: #38bdf8;
+  color: #e0f2fe;
+}
+
+.bass-tag {
+  font-size: 0.68rem;
+  text-transform: uppercase;
+  letter-spacing: 0.04em;
+  color: #7dd3fc;
+  margin-left: 4px;
 }
 
 .chord-hint {

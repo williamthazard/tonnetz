@@ -1,6 +1,6 @@
 import { useEffect, useMemo, useRef } from 'react';
 import type { KeyboardEvent, MouseEvent, PointerEvent } from 'react';
-import { PITCH_NAMES, getTargetsCentroid, targetKey } from '../music/tonnetz';
+import { PITCH_NAMES, getTargetsCentroid, nodeId, targetKey } from '../music/tonnetz';
 import type { ProgressionStep, SelectionTarget, TonnetzLattice } from '../music/types';
 
 export interface TonnetzGridProps {
@@ -50,6 +50,9 @@ export function TonnetzGrid({
   }, []);
 
   const selectedKeys = useMemo(() => new Set(selection.map(targetKey)), [selection]);
+  const bassAnchorKey = selection.length > 1 ? targetKey(selection[0]) : null;
+  const bassRootNodeId =
+    selection.length > 1 ? nodeId(selection[0].u, selection[0].v) : null;
 
   const playingKeys = useMemo(() => {
     if (playingStepIndex === null || !steps[playingStepIndex]) {
@@ -149,6 +152,7 @@ export function TonnetzGrid({
               quality: tri.quality,
             };
             const isSelected = selectedKeys.has(tri.id);
+            const isBassAnchor = bassAnchorKey === tri.id;
             const isPlaying = playingKeys.has(tri.id);
             const points = tri.vertices.map((pt) => `${pt.x.toFixed(1)},${pt.y.toFixed(1)}`).join(' ');
             const noteList = tri.pitchClasses.map((pc) => PITCH_NAMES[pc]).join(', ');
@@ -162,6 +166,7 @@ export function TonnetzGrid({
                   'tonnetz-triangle',
                   tri.quality === 'M' ? 'is-major' : 'is-minor',
                   isSelected ? 'is-selected' : '',
+                  isBassAnchor ? 'is-bass-anchor' : '',
                   isPlaying ? 'is-playing' : '',
                 ]
                   .filter(Boolean)
@@ -224,6 +229,8 @@ export function TonnetzGrid({
           {lattice.nodes.map((node) => {
             const target: SelectionTarget = { kind: 'node', u: node.u, v: node.v };
             const isSelected = selectedKeys.has(node.id);
+            const isBassAnchor = bassAnchorKey === node.id;
+            const isBassRoot = bassRootNodeId === node.id;
             const isPlaying = playingKeys.has(node.id);
             const isOrigin = node.u === 0 && node.v === 0;
 
@@ -236,6 +243,8 @@ export function TonnetzGrid({
                   'tonnetz-node',
                   isOrigin ? 'is-origin' : '',
                   isSelected ? 'is-selected' : '',
+                  isBassAnchor ? 'is-bass-anchor' : '',
+                  isBassRoot ? 'is-bass-root' : '',
                   isPlaying ? 'is-playing' : '',
                 ]
                   .filter(Boolean)
@@ -250,6 +259,15 @@ export function TonnetzGrid({
                 onKeyUp={(e) => handleKeyUp(e, target)}
               >
                 <circle className="tonnetz-node-hit" r={22} fill="transparent" stroke="none" />
+                {isBassRoot && (
+                  <circle
+                    className="tonnetz-bass-ring"
+                    r={20}
+                    fill="none"
+                    pointerEvents="none"
+                    aria-hidden="true"
+                  />
+                )}
                 <circle className="tonnetz-node-dot" r={16} />
                 <text
                   textAnchor="middle"
