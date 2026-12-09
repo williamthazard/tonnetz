@@ -8,7 +8,8 @@
     "build": "tsc --noEmit && vite build",
     "preview": "vite preview",
     "test": "vitest run",
-    "test:watch": "vitest"
+    "test:watch": "vitest",
+    "build:m4l": "node scripts/build-m4l.mjs"
   },
   "dependencies": {
     "react": "^19.0.0",
