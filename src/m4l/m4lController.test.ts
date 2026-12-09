@@ -289,6 +289,21 @@ describe('M4lController', () => {
     expect(controller.getState().progression.bpm).toBe(200);
   });
 
+  it('emits metro_interval instead of standalone_transport when Live tempo or BPM changes during standalone playback', () => {
+    const controller = new M4lController();
+    controller.setTransportSync(false);
+    controller.toggleStandalonePlay();
+    expect(controller.getState().standalonePlaying).toBe(true);
+
+    const tempoEffects = controller.onLiveTempo(132);
+    expect(tempoEffects).toContainEqual({ type: 'metro_interval', bpm: 132 });
+    expect(tempoEffects.some((e) => e.type === 'standalone_transport')).toBe(false);
+
+    const bpmEffects = controller.setBpm(140);
+    expect(bpmEffects).toContainEqual({ type: 'metro_interval', bpm: 140 });
+    expect(bpmEffects.some((e) => e.type === 'standalone_transport')).toBe(false);
+  });
+
   it('maintains separate refcounted pools across sequence & audition and flushes everything on panic()', () => {
     const controller = new M4lController();
     // Set step 0 to C major [60, 64, 67]

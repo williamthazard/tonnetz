@@ -300,12 +300,36 @@ describe('M4L reproducible build, .amxd binary integrity, and ES5 sandbox', () =
     expect(pattrObj.parameter_enable).toBe(1);
     const pattrValueOf = pattrObj.saved_attribute_attributes?.valueof;
     expect(pattrValueOf?.parameter_type).toBe(3);
-    expect(pattrValueOf?.parameter_visibility).toBe(2);
+    expect(pattrValueOf?.parameter_visibility).toBeUndefined();
     expect(pattrValueOf?.parameter_invisible).toBe(1);
     expect(hasEdge(root, tbsbObj.id, 1, pattrObj.id, 0)).toBe(true);
     expect(hasEdge(root, pattrObj.id, 0, gateObj.id, 1)).toBe(true);
     expect(hasEdge(root, gateObj.id, 0, restorePrepend.id, 0)).toBe(true);
     expect(hasEdge(root, restorePrepend.id, 0, subpatcherBox.id, 1)).toBe(true);
+
+    // Live parameter storage visibility: pattr is sole .als store; UI controls hidden with initial_enable=0
+    const findById = (id: string): MaxBoxAttributes => {
+      const found = collectBoxesByPredicate(root, (b) => b.id === id);
+      expect(found.length, `Expected box id "${id}"`).toBe(1);
+      return found[0];
+    };
+    for (const uiId of [
+      'obj-ui-play',
+      'obj-ui-loop',
+      'obj-ui-sync',
+      'obj-ui-octave',
+      'obj-ui-velocity',
+    ]) {
+      const valueof = findById(uiId).saved_attribute_attributes?.valueof;
+      expect(valueof?.parameter_invisible, `${uiId} parameter_invisible`).toBe(2);
+      expect(valueof?.parameter_initial_enable, `${uiId} parameter_initial_enable`).toBe(0);
+      expect(valueof?.parameter_visibility, `${uiId} parameter_visibility`).toBeUndefined();
+    }
+    expect(findById('obj-ui-bpm').saved_attribute_attributes?.valueof?.parameter_invisible).toBe(2);
+
+    // [live.thisdevice] has 3 outlets matching real Max for Live object
+    const thisDeviceObj = findObj('live.thisdevice', 'newobj');
+    expect(thisDeviceObj.numoutlets).toBe(3);
 
     // Live observer tempo, is_playing, plugsync~, modifiers, standalone metro, LOM clip creator, pcontrol
     const obsTempoPrepend = findObj('prepend live_tempo', 'newobj');
@@ -323,7 +347,15 @@ describe('M4L reproducible build, .amxd binary integrity, and ES5 sandbox', () =
       root,
       (b) => b.maxclass === 'live.text' && b.text === 'Open Lattice'
     )[0];
-    const openMsg = findObj('open', 'message');
+    const openTbb = findObj('t b b', 'newobj');
+    const openMsg = collectBoxesByPredicate(
+      root,
+      (b) => b.maxclass === 'message' && b.text === 'open'
+    )[0];
+    const openLatticeMsg = collectBoxesByPredicate(
+      root,
+      (b) => b.maxclass === 'message' && b.text === 'open_lattice'
+    )[0];
     const clipPrepend = findObj('prepend create_clip_json', 'newobj');
 
     expect(obsTempo.numinlets).toBe(2);
@@ -354,15 +386,29 @@ describe('M4L reproducible build, .amxd binary integrity, and ES5 sandbox', () =
     expect(hasEdge(root, statusPrepend.id, 0, subpatcherBox.id, 1)).toBe(true);
 
     expect(openBtn).toBeDefined();
-    expect(hasEdge(root, openBtn.id, 0, openMsg.id, 0)).toBe(true);
+    expect(openMsg).toBeDefined();
+    expect(openLatticeMsg).toBeDefined();
+    expect(hasEdge(root, openBtn.id, 0, openTbb.id, 0)).toBe(true);
+    expect(hasEdge(root, openTbb.id, 1, openMsg.id, 0)).toBe(true);
     expect(hasEdge(root, openMsg.id, 0, pcontrolObj.id, 0)).toBe(true);
     expect(hasEdge(root, pcontrolObj.id, 0, subpatcherBox.id, 0)).toBe(true);
+    expect(hasEdge(root, openTbb.id, 0, openLatticeMsg.id, 0)).toBe(true);
+    expect(hasEdge(root, openLatticeMsg.id, 0, subpatcherBox.id, 1)).toBe(true);
 
-    // Subpatcher [p TonnetzLattice] internals: [thispatcher] + [jsui @filename tonnetz-ui.js]
+    // Subpatcher [p TonnetzLattice] internals: 860x640 patching window, no auto-opening loadbang, open_lattice route, dynamic sync_window
     expect(subpatcherBox.numinlets).toBe(2);
     expect(subpatcherBox.numoutlets).toBe(1);
     expect(subpatcherBox.patcher).toBeDefined();
     const sub = subpatcherBox.patcher!;
+    expect(sub.rect).toEqual([120, 100, 860, 640]);
+    expect(sub.openinpresentation).toBe(0);
+
+    const subLoadbangs = collectBoxesByPredicate(
+      sub,
+      (b) => typeof b.text === 'string' && b.text.includes('loadbang')
+    );
+    expect(subLoadbangs).toHaveLength(0);
+
     const thispatchers = collectBoxesByPredicate(
       sub,
       (b) => typeof b.text === 'string' && b.text.includes('thispatcher')
@@ -373,10 +419,90 @@ describe('M4L reproducible build, .amxd binary integrity, and ES5 sandbox', () =
       (b) => b.maxclass === 'jsui' && b.filename === 'tonnetz-ui.js'
     );
     expect(jsuis.length).toBe(1);
+    expect(jsuis[0].varname).toBe('tonnetz_jsui');
+    expect(jsuis[0].patching_rect).toEqual([0, 0, 860, 640]);
+
     const subInlets = collectBoxesByPredicate(sub, (b) => b.maxclass === 'inlet');
     const subOutlets = collectBoxesByPredicate(sub, (b) => b.maxclass === 'outlet');
     expect(subInlets.length).toBe(2);
     expect(subOutlets.length).toBe(1);
+
+    const subCtrlInlet = subInlets.find((b) => b.index === 1);
+    const subMsgInlet = subInlets.find((b) => b.index === 2);
+    expect(subCtrlInlet).toBeDefined();
+    expect(subMsgInlet).toBeDefined();
+
+    const routeOpenLattice = collectBoxesByPredicate(
+      sub,
+      (b) => b.maxclass === 'newobj' && b.text === 'route open_lattice'
+    )[0];
+    expect(routeOpenLattice).toBeDefined();
+    expect(routeOpenLattice.numoutlets).toBe(2);
+
+    const frontMsg = collectBoxesByPredicate(
+      sub,
+      (b) =>
+        b.maxclass === 'message' &&
+        b.text === 'window flags float, window exec, window front'
+    )[0];
+    expect(frontMsg).toBeDefined();
+    const subDeferlow = collectBoxesByPredicate(
+      sub,
+      (b) => b.maxclass === 'newobj' && b.text === 'deferlow'
+    )[0];
+    expect(subDeferlow).toBeDefined();
+
+    expect(hasEdge(sub, subMsgInlet!.id, 0, routeOpenLattice.id, 0)).toBe(true);
+    expect(hasEdge(sub, routeOpenLattice.id, 0, frontMsg.id, 0)).toBe(true);
+    expect(hasEdge(sub, frontMsg.id, 0, subDeferlow.id, 0)).toBe(true);
+    expect(hasEdge(sub, subDeferlow.id, 0, thispatchers[0].id, 0)).toBe(true);
+    expect(hasEdge(sub, routeOpenLattice.id, 1, jsuis[0].id, 0)).toBe(true);
+
+    // Dynamic window resize polling: [loadmess 1] -> [qmetro 120] -> sync_window -> [jsui]
+    const subLoadmess = collectBoxesByPredicate(
+      sub,
+      (b) => b.maxclass === 'newobj' && b.text === 'loadmess 1'
+    )[0];
+    const subQmetro = collectBoxesByPredicate(
+      sub,
+      (b) => b.maxclass === 'newobj' && b.text === 'qmetro 120'
+    )[0];
+    const subSyncTrigger = collectBoxesByPredicate(
+      sub,
+      (b) => typeof b.text === 'string' && b.text.includes('sync_window')
+    )[0];
+    expect(subLoadmess).toBeDefined();
+    expect(subQmetro).toBeDefined();
+    expect(subSyncTrigger).toBeDefined();
+    expect(hasEdge(sub, subLoadmess.id, 0, subQmetro.id, 0)).toBe(true);
+    expect(hasEdge(sub, subQmetro.id, 0, subSyncTrigger.id, 0)).toBe(true);
+    expect(hasEdge(sub, subSyncTrigger.id, 0, jsuis[0].id, 0)).toBe(true);
+
+    // Zero dead/unreferenced objects inside [p TonnetzLattice]
+    const connectedSubIds = new Set<string>();
+    for (let i = 0; i < sub.lines.length; i++) {
+      connectedSubIds.add(sub.lines[i].patchline.source[0]);
+      connectedSubIds.add(sub.lines[i].patchline.destination[0]);
+    }
+    for (let i = 0; i < sub.boxes.length; i++) {
+      const boxId = sub.boxes[i].box.id;
+      if (boxId !== subCtrlInlet!.id) {
+        expect(connectedSubIds.has(boxId), `Dead/unwired box in subpatcher: ${boxId}`).toBe(true);
+      }
+    }
+
+    // Also verify buildAmxdBuffer(buildTonnetzPatcherJson()) directly matches these Live 12 invariants
+    const freshAmxd = parseAmxdBuffer(buildAmxdBuffer(buildTonnetzPatcherJson()));
+    const freshSub = collectBoxesByPredicate(
+      freshAmxd.patcherJson.patcher,
+      (b) => b.text === 'p TonnetzLattice'
+    )[0].patcher!;
+    expect(freshSub.rect).toEqual([120, 100, 860, 640]);
+    expect(freshSub.openinpresentation).toBe(0);
+    expect(
+      collectBoxesByPredicate(freshAmxd.patcherJson.patcher, (b) => b.id === 'obj-thisdevice')[0]
+        .numoutlets
+    ).toBe(3);
 
     // Check deterministic buildAmxdBuffer matches file
     expect(Buffer.compare(buildAmxdBuffer(patcherJson), raw)).toBe(0);
@@ -439,6 +565,7 @@ describe('M4L reproducible build, .amxd binary integrity, and ES5 sandbox', () =
       btoa: undefined,
       atob: undefined,
       box: { rect: [0, 0, 860, 640] },
+      patcher: { wind: { size: [860, 640] } },
       Task: MockMaxTask,
       outlet: function mockOutlet(index: number, args: unknown) {
         uiOutlets.push([index, args]);
@@ -533,6 +660,46 @@ describe('M4L reproducible build, .amxd binary integrity, and ES5 sandbox', () =
     expect(uiOutlets).toContainEqual([0, ['sync_out', 'set', 1]]);
     expect(redrawCount).toBeGreaterThan(0);
 
+    // Startup cmd_play(0) while synced and empty/uninitialized pattr restore_state do not clobber status
+    uiOutlets.length = 0;
+    callUi('cmd_play', 0);
+    expect(uiOutlets).toEqual([[0, ['play_out', 'set', 0]]]);
+
+    for (const emptyPattr of ['', '0', 'bang']) {
+      uiOutlets.length = 0;
+      callUi('restore_state', emptyPattr);
+      expect(uiOutlets).toEqual([]);
+    }
+
+    // Dynamic sync_window updates box.rect & triggers onresize + redraw in stripped VM sandbox
+    const redrawBeforeSync = redrawCount;
+    callUi('sync_window');
+    expect(redrawCount).toBe(redrawBeforeSync);
+    (uiContext.patcher as { wind: { size: number[] } }).wind.size = [1024, 720];
+    callUi('sync_window');
+    expect((uiContext.box as { rect: number[] }).rect).toEqual([0, 0, 1024, 720]);
+    expect(redrawCount).toBe(redrawBeforeSync + 1);
+    callUi('paint');
+    const resizedRegions = (
+      callUi('__getTonnetzUiBridge') as {
+        getRegions: () => Array<{ x: number; width: number }>;
+      }
+    ).getRegions();
+    expect(resizedRegions.some((r) => r.x + r.width > 900)).toBe(true);
+
+    (uiContext.patcher as { wind: { size: number[] } }).wind.size = [200, 180];
+    callUi('sync_window');
+    expect((uiContext.box as { rect: number[] }).rect).toEqual([0, 0, 320, 320]);
+    expect(redrawCount).toBe(redrawBeforeSync + 2);
+
+    // Guard read-only box.rect setter without throwing in strict ES5 VM sandbox
+    const originalBox = uiContext.box;
+    uiContext.box = Object.freeze({ rect: Object.freeze([0, 0, 320, 320]) });
+    (uiContext.patcher as { wind: { size: number[] } }).wind.size = [860, 640];
+    expect(() => callUi('sync_window')).not.toThrow();
+    uiContext.box = originalBox;
+    (uiContext.box as { rect: number[] }).rect = [0, 0, 860, 640];
+
     // Paint executes mgraphics with text_measure (never text_extents)
     callUi('paint');
     expect(textMeasureCount).toBeGreaterThan(0);
@@ -590,6 +757,12 @@ describe('M4L reproducible build, .amxd binary integrity, and ES5 sandbox', () =
     uiOutlets.length = 0;
     callUi('cmd_sync', 0);
     callUi('cmd_play', 1);
+    uiOutlets.length = 0;
+    callUi('live_tempo', 150);
+    expect(uiOutlets).toContainEqual([0, ['metro_ms', 400]]);
+    expect(uiOutlets.some(([, m]) => Array.isArray(m) && m[0] === 'metro_out')).toBe(false);
+
+    uiOutlets.length = 0;
     callUi('beat_tick', 1);
     expect(uiOutlets.some(([, m]) => Array.isArray(m) && m[0] === 'note' && Number(m[2]) > 0)).toBe(
       true

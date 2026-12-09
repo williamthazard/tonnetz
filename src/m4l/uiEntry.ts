@@ -24,6 +24,7 @@ export interface TonnetzUiHost {
   mgraphics?: MgraphicsLike;
   outlet?: (outletIndex: number, ...args: unknown[]) => void;
   box?: { rect?: number[] };
+  patcher?: { wind?: { size?: number[] } };
   getSize?: () => [number, number];
   scheduleTask?: (fn: () => void, delayMs: number) => TonnetzTaskHandle | void;
   cancelTask?: (handle: TonnetzTaskHandle) => void;
@@ -69,8 +70,9 @@ export interface TonnetzUiBridge {
   cmd_clear(): void;
   cmd_preset(direction?: number): void;
   cmd_clear_progression(): void;
-  restore_state(encoded: string): void;
+  restore_state(encoded?: unknown): void;
   set_status(message: string): void;
+  sync_window(): void;
   schedule_audition_release(delayMs?: number): void;
   cancel_audition_release(): void;
   syncOutputs(): void;
@@ -132,10 +134,6 @@ export function createTonnetzUiBridge(host: TonnetzUiHost = {}): TonnetzUiBridge
   let stepScrollOffset = 0;
   let pendingAuditionTask: TonnetzTaskHandle | null = null;
   let auditionScheduleToken = 0;
-
-  if (host.mgraphics && typeof host.mgraphics.init === 'function') {
-    host.mgraphics.init();
-  }
 
   function emit(message: unknown[]): void {
     if (typeof host.outlet === 'function') {
@@ -248,7 +246,12 @@ export function createTonnetzUiBridge(host: TonnetzUiHost = {}): TonnetzUiBridge
     }
   }
 
-  function emitSyncedControls(state: M4lViewState, includeStatus: boolean): void {
+  function emitSyncedControls(
+    state: M4lViewState,
+    includeStatus: boolean,
+    includeMetroMs: boolean = true,
+    includeMetroOut: boolean = true
+  ): void {
     if (includeStatus) {
       emit(['status', state.status]);
     }
@@ -259,8 +262,12 @@ export function createTonnetzUiBridge(host: TonnetzUiHost = {}): TonnetzUiBridge
     emit(['oct_out', 'set', state.progression.octave + 1]);
     emit(['vel_out', 'set', state.velocity]);
     emit(['chord_out', 'set', state.activeChord.label]);
-    emit(['metro_ms', computeMetroMs(state.progression.bpm)]);
-    emit(['metro_out', state.isPlaying && !state.transportSync ? 1 : 0]);
+    if (includeMetroMs) {
+      emit(['metro_ms', computeMetroMs(state.progression.bpm)]);
+    }
+    if (includeMetroOut) {
+      emit(['metro_out', state.isPlaying && !state.transportSync ? 1 : 0]);
+    }
   }
 
   function applyEffects(effects: readonly M4lEffect[]): void {
@@ -268,6 +275,7 @@ export function createTonnetzUiBridge(host: TonnetzUiHost = {}): TonnetzUiBridge
     let shouldRedraw = false;
     let syncedState: M4lViewState | null = null;
     let sawStandaloneTransport = false;
+    let sawMetroInterval = false;
 
     for (let i = 0; i < effects.length; i++) {
       const effect = effects[i];
@@ -297,11 +305,23 @@ export function createTonnetzUiBridge(host: TonnetzUiHost = {}): TonnetzUiBridge
           emit(['metro_ms', computeMetroMs(effect.bpm)]);
           emit(['metro_out', effect.active ? 1 : 0]);
           break;
-        case 'sync_state':
+        case 'metro_interval':
+          sawMetroInterval = true;
+          emit(['metro_ms', computeMetroMs(effect.bpm)]);
+          break;
+        case 'sync_state': {
           syncedState = effect.state;
-          emitSyncedControls(effect.state, !statusAlreadyEmitted);
+          const isStandaloneRunning =
+            effect.state.isPlaying && !effect.state.transportSync;
+          emitSyncedControls(
+            effect.state,
+            !statusAlreadyEmitted,
+            !sawStandaloneTransport && !sawMetroInterval,
+            !sawStandaloneTransport && !sawMetroInterval && !isStandaloneRunning
+          );
           statusAlreadyEmitted = true;
           break;
+        }
         case 'redraw':
           shouldRedraw = true;
           break;
@@ -499,11 +519,11 @@ export function createTonnetzUiBridge(host: TonnetzUiHost = {}): TonnetzUiBridge
 
     cmd_play(value?: number | boolean): void {
       const current = controller.getState();
-      if (
-        current.transportSync ||
-        value === undefined ||
-        coerceMaxBoolean(value) !== current.standalonePlaying
-      ) {
+      const shouldToggle = current.transportSync
+        ? value === undefined || coerceMaxBoolean(value)
+        : value === undefined || coerceMaxBoolean(value) !== current.standalonePlaying;
+
+      if (shouldToggle) {
         const effects = controller.toggleStandalonePlay();
         applyEffects(effects);
         if (
@@ -592,8 +612,15 @@ export function createTonnetzUiBridge(host: TonnetzUiHost = {}): TonnetzUiBridge
       applyEffects(effects);
     },
 
-    restore_state(encoded: string): void {
-      const effects = controller.restoreSerializedState(typeof encoded === 'string' ? encoded : '');
+    restore_state(encoded?: unknown): void {
+      if (typeof encoded !== 'string') {
+        return;
+      }
+      const trimmed = encoded.trim();
+      if (trimmed.length === 0 || trimmed === 'bang' || trimmed === '0') {
+        return;
+      }
+      const effects = controller.restoreSerializedState(trimmed);
       if (hasEffectType(effects, 'sync_state')) {
         stepScrollOffset = 0;
       } else {
@@ -609,6 +636,44 @@ export function createTonnetzUiBridge(host: TonnetzUiHost = {}): TonnetzUiBridge
 
     set_status(message: string): void {
       applyEffects(controller.setStatus(typeof message === 'string' ? message : String(message)));
+    },
+
+    sync_window(): void {
+      let rawW = 0;
+      let rawH = 0;
+      try {
+        const wind = host.patcher && host.patcher.wind;
+        const size = wind && wind.size;
+        if (!size || size.length < 2) {
+          return;
+        }
+        rawW = Number(size[0]);
+        rawH = Number(size[1]);
+      } catch (_err) {
+        return;
+      }
+
+      if (!isFinite(rawW) || !isFinite(rawH) || rawW <= 0 || rawH <= 0) {
+        return;
+      }
+
+      const safe = sanitizeCanvasSize(rawW, rawH);
+      const safeW = safe.width;
+      const safeH = safe.height;
+
+      if (canvasWidth === safeW && canvasHeight === safeH) {
+        return;
+      }
+
+      if (host.box && typeof host.box === 'object') {
+        try {
+          host.box.rect = [0, 0, safeW, safeH];
+        } catch (_err) {
+          // Ignore read-only or unavailable Max box.rect
+        }
+      }
+
+      bridge.onresize(safeW, safeH);
     },
 
     schedule_audition_release(delayMs?: number): void {

@@ -2438,8 +2438,7 @@ var __TonnetzUiBundle = (function (exports) {
           this.progression = __assign(__assign({}, this.progression), { bpm: clamped });
           if (this.standalonePlaying) {
               effects.push({
-                  type: 'standalone_transport',
-                  active: true,
+                  type: 'metro_interval',
                   bpm: clamped,
               });
           }
@@ -2460,8 +2459,7 @@ var __TonnetzUiBundle = (function (exports) {
           this.progression = __assign(__assign({}, this.progression), { bpm: clamped });
           if (this.standalonePlaying) {
               effects.push({
-                  type: 'standalone_transport',
-                  active: true,
+                  type: 'metro_interval',
                   bpm: clamped,
               });
           }
@@ -3613,9 +3611,6 @@ var __TonnetzUiBundle = (function (exports) {
       var stepScrollOffset = 0;
       var pendingAuditionTask = null;
       var auditionScheduleToken = 0;
-      if (host.mgraphics && typeof host.mgraphics.init === 'function') {
-          host.mgraphics.init();
-      }
       function emit(message) {
           if (typeof host.outlet === 'function') {
               host.outlet(0, message);
@@ -3704,7 +3699,9 @@ var __TonnetzUiBundle = (function (exports) {
               pendingAuditionTask = handle;
           }
       }
-      function emitSyncedControls(state, includeStatus) {
+      function emitSyncedControls(state, includeStatus, includeMetroMs, includeMetroOut) {
+          if (includeMetroMs === void 0) { includeMetroMs = true; }
+          if (includeMetroOut === void 0) { includeMetroOut = true; }
           if (includeStatus) {
               emit(['status', state.status]);
           }
@@ -3715,14 +3712,19 @@ var __TonnetzUiBundle = (function (exports) {
           emit(['oct_out', 'set', state.progression.octave + 1]);
           emit(['vel_out', 'set', state.velocity]);
           emit(['chord_out', 'set', state.activeChord.label]);
-          emit(['metro_ms', computeMetroMs(state.progression.bpm)]);
-          emit(['metro_out', state.isPlaying && !state.transportSync ? 1 : 0]);
+          if (includeMetroMs) {
+              emit(['metro_ms', computeMetroMs(state.progression.bpm)]);
+          }
+          if (includeMetroOut) {
+              emit(['metro_out', state.isPlaying && !state.transportSync ? 1 : 0]);
+          }
       }
       function applyEffects(effects) {
           var statusAlreadyEmitted = false;
           var shouldRedraw = false;
           var syncedState = null;
           var sawStandaloneTransport = false;
+          var sawMetroInterval = false;
           for (var i = 0; i < effects.length; i++) {
               var effect = effects[i];
               switch (effect.type) {
@@ -3751,11 +3753,17 @@ var __TonnetzUiBundle = (function (exports) {
                       emit(['metro_ms', computeMetroMs(effect.bpm)]);
                       emit(['metro_out', effect.active ? 1 : 0]);
                       break;
-                  case 'sync_state':
+                  case 'metro_interval':
+                      sawMetroInterval = true;
+                      emit(['metro_ms', computeMetroMs(effect.bpm)]);
+                      break;
+                  case 'sync_state': {
                       syncedState = effect.state;
-                      emitSyncedControls(effect.state, !statusAlreadyEmitted);
+                      var isStandaloneRunning = effect.state.isPlaying && !effect.state.transportSync;
+                      emitSyncedControls(effect.state, !statusAlreadyEmitted, !sawStandaloneTransport && !sawMetroInterval, !sawStandaloneTransport && !sawMetroInterval && !isStandaloneRunning);
                       statusAlreadyEmitted = true;
                       break;
+                  }
                   case 'redraw':
                       shouldRedraw = true;
                       break;
@@ -3882,9 +3890,10 @@ var __TonnetzUiBundle = (function (exports) {
           },
           cmd_play: function (value) {
               var current = controller.getState();
-              if (current.transportSync ||
-                  value === undefined ||
-                  coerceMaxBoolean(value) !== current.standalonePlaying) {
+              var shouldToggle = current.transportSync
+                  ? value === undefined || coerceMaxBoolean(value)
+                  : value === undefined || coerceMaxBoolean(value) !== current.standalonePlaying;
+              if (shouldToggle) {
                   var effects = controller.toggleStandalonePlay();
                   applyEffects(effects);
                   if (!hasEffectType(effects, 'sync_state') &&
@@ -3954,7 +3963,14 @@ var __TonnetzUiBundle = (function (exports) {
               applyEffects(effects);
           },
           restore_state: function (encoded) {
-              var effects = controller.restoreSerializedState(typeof encoded === 'string' ? encoded : '');
+              if (typeof encoded !== 'string') {
+                  return;
+              }
+              var trimmed = encoded.trim();
+              if (trimmed.length === 0 || trimmed === 'bang' || trimmed === '0') {
+                  return;
+              }
+              var effects = controller.restoreSerializedState(trimmed);
               if (hasEffectType(effects, 'sync_state')) {
                   stepScrollOffset = 0;
               }
@@ -3966,6 +3982,40 @@ var __TonnetzUiBundle = (function (exports) {
           },
           set_status: function (message) {
               applyEffects(controller.setStatus(typeof message === 'string' ? message : String(message)));
+          },
+          sync_window: function () {
+              var rawW = 0;
+              var rawH = 0;
+              try {
+                  var wind = host.patcher && host.patcher.wind;
+                  var size = wind && wind.size;
+                  if (!size || size.length < 2) {
+                      return;
+                  }
+                  rawW = Number(size[0]);
+                  rawH = Number(size[1]);
+              }
+              catch (_err) {
+                  return;
+              }
+              if (!isFinite(rawW) || !isFinite(rawH) || rawW <= 0 || rawH <= 0) {
+                  return;
+              }
+              var safe = sanitizeCanvasSize(rawW, rawH);
+              var safeW = safe.width;
+              var safeH = safe.height;
+              if (canvasWidth === safeW && canvasHeight === safeH) {
+                  return;
+              }
+              if (host.box && typeof host.box === 'object') {
+                  try {
+                      host.box.rect = [0, 0, safeW, safeH];
+                  }
+                  catch (_err) {
+                      // Ignore read-only or unavailable Max box.rect
+                  }
+              }
+              bridge.onresize(safeW, safeH);
           },
           schedule_audition_release: function (delayMs) {
               scheduleAuditionRelease(delayMs);
@@ -4023,17 +4073,18 @@ function __getTonnetzUiBridge() {
         }
       },
       box: typeof box !== 'undefined' ? box : undefined,
+      patcher: typeof patcher !== 'undefined' ? patcher : undefined,
       getSize: function () {
-        if (typeof mgraphics !== 'undefined' && mgraphics && mgraphics.size && mgraphics.size.length >= 2) {
-          if (mgraphics.size[0] > 0 && mgraphics.size[1] > 0) {
-            return [mgraphics.size[0], mgraphics.size[1]];
-          }
-        }
         if (typeof box !== 'undefined' && box && box.rect && box.rect.length >= 4) {
           var bw = box.rect[2] - box.rect[0];
           var bh = box.rect[3] - box.rect[1];
           if (bw > 0 && bh > 0) {
             return [bw, bh];
+          }
+        }
+        if (typeof mgraphics !== 'undefined' && mgraphics && mgraphics.size && mgraphics.size.length >= 2) {
+          if (mgraphics.size[0] > 0 && mgraphics.size[1] > 0) {
+            return [mgraphics.size[0], mgraphics.size[1]];
           }
         }
         return undefined;
@@ -4176,4 +4227,8 @@ function set_status(msg) {
     return;
   }
   __getTonnetzUiBridge().set_status(msg);
+}
+
+function sync_window() {
+  __getTonnetzUiBridge().sync_window();
 }

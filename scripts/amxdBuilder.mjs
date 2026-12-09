@@ -42,6 +42,7 @@ function buildLatticeSubpatcher() {
     numoutlets: 1,
     patching_rect: [30.0, 20.0, 30.0, 30.0],
     index: 1,
+    hidden: 1,
     comment: 'Window open/control from pcontrol',
   });
 
@@ -52,43 +53,28 @@ function buildLatticeSubpatcher() {
     numoutlets: 1,
     patching_rect: [300.0, 20.0, 30.0, 30.0],
     index: 2,
-    comment: 'Host state and commands into jsui',
+    hidden: 1,
+    comment: 'Host state, open_lattice, and commands',
   });
 
   sub.addBox({
-    id: 'obj-sub-route-open',
+    id: 'obj-sub-route-open-lattice',
     maxclass: 'newobj',
-    text: 'route open',
+    text: 'route open_lattice',
     numinlets: 1,
     numoutlets: 2,
-    patching_rect: [30.0, 68.0, 68.0, 22.0],
-  });
-
-  sub.addBox({
-    id: 'obj-sub-trig-open',
-    maxclass: 'newobj',
-    text: 't b',
-    numinlets: 1,
-    numoutlets: 1,
-    patching_rect: [30.0, 104.0, 24.0, 22.0],
+    patching_rect: [120.0, 68.0, 108.0, 22.0],
+    hidden: 1,
   });
 
   sub.addBox({
     id: 'obj-sub-msg-front',
     maxclass: 'message',
-    text: 'window flags float, window size 120 100 980 740, window title "Tonnetz Studio", window exec, window front',
+    text: 'window flags float, window exec, window front',
     numinlets: 2,
     numoutlets: 1,
-    patching_rect: [30.0, 140.0, 245.0, 35.0],
-  });
-
-  sub.addBox({
-    id: 'obj-sub-loadbang',
-    maxclass: 'newobj',
-    text: 'loadbang',
-    numinlets: 1,
-    numoutlets: 1,
-    patching_rect: [120.0, 20.0, 58.0, 22.0],
+    patching_rect: [30.0, 112.0, 250.0, 22.0],
+    hidden: 1,
   });
 
   sub.addBox({
@@ -97,16 +83,8 @@ function buildLatticeSubpatcher() {
     text: 'deferlow',
     numinlets: 1,
     numoutlets: 1,
-    patching_rect: [120.0, 56.0, 56.0, 22.0],
-  });
-
-  sub.addBox({
-    id: 'obj-sub-msg-init',
-    maxclass: 'message',
-    text: 'window flags float, window size 120 100 980 740, window title "Tonnetz Studio", window exec',
-    numinlets: 2,
-    numoutlets: 1,
-    patching_rect: [120.0, 92.0, 230.0, 35.0],
+    patching_rect: [30.0, 148.0, 56.0, 22.0],
+    hidden: 1,
   });
 
   sub.addBox({
@@ -115,23 +93,53 @@ function buildLatticeSubpatcher() {
     text: 'thispatcher',
     numinlets: 1,
     numoutlets: 2,
-    patching_rect: [75.0, 195.0, 70.0, 22.0],
+    patching_rect: [30.0, 184.0, 70.0, 22.0],
+    hidden: 1,
     save: {
       '#N': 'thispatcher',
     },
   });
 
   sub.addBox({
+    id: 'obj-sub-loadmess',
+    maxclass: 'newobj',
+    text: 'loadmess 1',
+    numinlets: 1,
+    numoutlets: 1,
+    patching_rect: [420.0, 20.0, 72.0, 22.0],
+    hidden: 1,
+  });
+
+  sub.addBox({
+    id: 'obj-sub-qmetro',
+    maxclass: 'newobj',
+    text: 'qmetro 120',
+    numinlets: 2,
+    numoutlets: 1,
+    patching_rect: [420.0, 56.0, 72.0, 22.0],
+    hidden: 1,
+  });
+
+  sub.addBox({
+    id: 'obj-sub-msg-sync-window',
+    maxclass: 'message',
+    text: 'sync_window',
+    numinlets: 2,
+    numoutlets: 1,
+    patching_rect: [420.0, 92.0, 82.0, 22.0],
+    hidden: 1,
+  });
+
+  sub.addBox({
     id: 'obj-sub-jsui',
     maxclass: 'jsui',
+    varname: 'tonnetz_jsui',
     filename: 'tonnetz-ui.js',
     jsarguments: [],
     border: 0,
     numinlets: 1,
     numoutlets: 1,
-    patching_rect: [300.0, 72.0, 860.0, 640.0],
-    presentation: 1,
-    presentation_rect: [0.0, 0.0, 860.0, 640.0],
+    patching_rect: [0.0, 0.0, 860.0, 640.0],
   });
 
   sub.addBox({
@@ -139,19 +147,20 @@ function buildLatticeSubpatcher() {
     maxclass: 'outlet',
     numinlets: 1,
     numoutlets: 0,
-    patching_rect: [300.0, 735.0, 30.0, 30.0],
+    patching_rect: [300.0, 660.0, 30.0, 30.0],
     index: 1,
+    hidden: 1,
     comment: 'MIDI, LOM, pattr, and UI sync messages',
   });
 
-  sub.addLine('obj-sub-in-ctrl', 0, 'obj-sub-route-open', 0);
-  sub.addLine('obj-sub-route-open', 0, 'obj-sub-trig-open', 0);
-  sub.addLine('obj-sub-trig-open', 0, 'obj-sub-msg-front', 0);
-  sub.addLine('obj-sub-msg-front', 0, 'obj-sub-thispatcher', 0);
-  sub.addLine('obj-sub-loadbang', 0, 'obj-sub-deferlow', 0);
-  sub.addLine('obj-sub-deferlow', 0, 'obj-sub-msg-init', 0);
-  sub.addLine('obj-sub-msg-init', 0, 'obj-sub-thispatcher', 0);
-  sub.addLine('obj-sub-in-msg', 0, 'obj-sub-jsui', 0);
+  sub.addLine('obj-sub-in-msg', 0, 'obj-sub-route-open-lattice', 0);
+  sub.addLine('obj-sub-route-open-lattice', 0, 'obj-sub-msg-front', 0);
+  sub.addLine('obj-sub-msg-front', 0, 'obj-sub-deferlow', 0);
+  sub.addLine('obj-sub-deferlow', 0, 'obj-sub-thispatcher', 0);
+  sub.addLine('obj-sub-route-open-lattice', 1, 'obj-sub-jsui', 0);
+  sub.addLine('obj-sub-loadmess', 0, 'obj-sub-qmetro', 0);
+  sub.addLine('obj-sub-qmetro', 0, 'obj-sub-msg-sync-window', 0);
+  sub.addLine('obj-sub-msg-sync-window', 0, 'obj-sub-jsui', 0);
   sub.addLine('obj-sub-jsui', 0, 'obj-sub-out', 0);
 
   return {
@@ -164,9 +173,9 @@ function buildLatticeSubpatcher() {
       modernui: 1,
     },
     classnamespace: 'box',
-    rect: [120.0, 100.0, 980.0, 740.0],
+    rect: [120.0, 100.0, 860.0, 640.0],
     bglocked: 0,
-    openinpresentation: 1,
+    openinpresentation: 0,
     default_fontsize: 12.0,
     default_fontface: 0,
     default_fontname: 'Arial',
@@ -320,9 +329,9 @@ export function buildTonnetzPatcherJson() {
         parameter_type: 2,
         parameter_enum: ['off', 'on'],
         parameter_mmax: 1.0,
-        parameter_initial_enable: 1,
+        parameter_initial_enable: 0,
         parameter_initial: [0],
-        parameter_visibility: 2,
+        parameter_invisible: 2,
       },
     },
   });
@@ -346,9 +355,9 @@ export function buildTonnetzPatcherJson() {
         parameter_type: 2,
         parameter_enum: ['off', 'on'],
         parameter_mmax: 1.0,
-        parameter_initial_enable: 1,
+        parameter_initial_enable: 0,
         parameter_initial: [1],
-        parameter_visibility: 2,
+        parameter_invisible: 2,
       },
     },
   });
@@ -372,9 +381,9 @@ export function buildTonnetzPatcherJson() {
         parameter_type: 2,
         parameter_enum: ['off', 'on'],
         parameter_mmax: 1.0,
-        parameter_initial_enable: 1,
+        parameter_initial_enable: 0,
         parameter_initial: [1],
-        parameter_visibility: 2,
+        parameter_invisible: 2,
       },
     },
   });
@@ -397,10 +406,10 @@ export function buildTonnetzPatcherJson() {
         parameter_type: 2,
         parameter_enum: ['-1', '0', '+1'],
         parameter_mmax: 2.0,
-        parameter_initial_enable: 1,
+        parameter_initial_enable: 0,
         parameter_initial: [1],
         parameter_unitstyle: 9,
-        parameter_visibility: 2,
+        parameter_invisible: 2,
       },
     },
   });
@@ -421,10 +430,10 @@ export function buildTonnetzPatcherJson() {
         parameter_type: 1,
         parameter_mmin: 1.0,
         parameter_mmax: 127.0,
-        parameter_initial_enable: 1,
+        parameter_initial_enable: 0,
         parameter_initial: [96],
         parameter_unitstyle: 0,
-        parameter_visibility: 2,
+        parameter_invisible: 2,
       },
     },
   });
@@ -472,12 +481,21 @@ export function buildTonnetzPatcherJson() {
 
   // --- UI Control Routing ---
   root.addBox({
+    id: 'obj-open-tbb',
+    maxclass: 'newobj',
+    text: 't b b',
+    numinlets: 1,
+    numoutlets: 2,
+    patching_rect: [264.0, 152.0, 40.0, 22.0],
+  });
+
+  root.addBox({
     id: 'obj-msg-open',
     maxclass: 'message',
     text: 'open',
     numinlets: 2,
     numoutlets: 1,
-    patching_rect: [264.0, 185.0, 38.0, 22.0],
+    patching_rect: [286.0, 185.0, 38.0, 22.0],
   });
 
   root.addBox({
@@ -486,7 +504,16 @@ export function buildTonnetzPatcherJson() {
     text: 'pcontrol',
     numinlets: 1,
     numoutlets: 1,
-    patching_rect: [264.0, 220.0, 56.0, 22.0],
+    patching_rect: [286.0, 220.0, 56.0, 22.0],
+  });
+
+  root.addBox({
+    id: 'obj-msg-open-lattice',
+    maxclass: 'message',
+    text: 'open_lattice',
+    numinlets: 2,
+    numoutlets: 1,
+    patching_rect: [350.0, 185.0, 82.0, 22.0],
   });
 
   root.addBox({
@@ -705,7 +732,6 @@ export function buildTonnetzPatcherJson() {
         parameter_longname: 'Tonnetz State',
         parameter_shortname: 'TonnetzState',
         parameter_type: 3,
-        parameter_visibility: 2,
         parameter_invisible: 1,
       },
     },
@@ -772,7 +798,7 @@ export function buildTonnetzPatcherJson() {
     maxclass: 'newobj',
     text: 'live.thisdevice',
     numinlets: 1,
-    numoutlets: 2,
+    numoutlets: 3,
     patching_rect: [560.0, 15.0, 86.0, 22.0],
   });
 
@@ -1004,9 +1030,12 @@ export function buildTonnetzPatcherJson() {
 
   // --- Patchlines ---
   // Inline controls -> subpatcher
-  root.addLine('obj-ui-open', 0, 'obj-msg-open', 0);
+  root.addLine('obj-ui-open', 0, 'obj-open-tbb', 0);
+  root.addLine('obj-open-tbb', 1, 'obj-msg-open', 0);
   root.addLine('obj-msg-open', 0, 'obj-pcontrol', 0);
   root.addLine('obj-pcontrol', 0, 'obj-sub-lattice', 0);
+  root.addLine('obj-open-tbb', 0, 'obj-msg-open-lattice', 0);
+  root.addLine('obj-msg-open-lattice', 0, 'obj-sub-lattice', 1);
 
   root.addLine('obj-ui-play', 0, 'obj-prep-play', 0);
   root.addLine('obj-prep-play', 0, 'obj-sub-lattice', 1);

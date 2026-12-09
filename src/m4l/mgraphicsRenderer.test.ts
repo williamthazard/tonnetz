@@ -1392,4 +1392,113 @@ describe('uiEntry and lomEntry', () => {
     resizeBridge.onclick(addBtn!.x + addBtn!.width / 2, addBtn!.y + addBtn!.height / 2);
     expect(resizeBridge.getState().progression.steps).toHaveLength(prevCount + 1);
   });
+
+  it('ignores startup cmd_play(0) while synced, ignores uninitialized pattr restore_state, skips redundant mgraphics.init, updates metro_ms smoothly, and syncs window size', () => {
+    const { mg, record } = createStrictSpyMgraphics();
+    const outletMessages: Array<[number, unknown]> = [];
+    const box = { rect: [0, 0, 860, 640] };
+    const patcher = { wind: { size: [860, 640] } };
+    let redrawCount = 0;
+
+    const bridge = createTonnetzUiBridge({
+      mgraphics: mg,
+      box,
+      patcher,
+      outlet: (idx, msg) => outletMessages.push([idx, msg]),
+      redraw: () => {
+        redrawCount += 1;
+      },
+    });
+
+    // Redundant mgraphics.init() must not be called inside createTonnetzUiBridge
+    expect(record.initCalls).toBe(0);
+
+    // 1. Startup cmd_play(0) while transportSync=true must NOT clobber initial status
+    const initialStatus = bridge.getState().status;
+    expect(initialStatus).toBe('Loaded "Jazz ii–V–I (7ths)"');
+    outletMessages.length = 0;
+    bridge.cmd_play(0);
+    expect(bridge.getState().status).toBe(initialStatus);
+    expect(outletMessages).toEqual([[0, ['play_out', 'set', 0]]]);
+
+    // cmd_play(1) or cmd_play() while transportSync=true still surfaces the Sync hint
+    outletMessages.length = 0;
+    bridge.cmd_play(1);
+    expect(bridge.getState().status).toBe(
+      'Ableton Sync is ON — press Play in Live or turn Sync OFF.'
+    );
+    expect(outletMessages).toContainEqual([
+      0,
+      ['status', 'Ableton Sync is ON — press Play in Live or turn Sync OFF.'],
+    ]);
+    expect(outletMessages).toContainEqual([0, ['play_out', 'set', 0]]);
+
+    bridge.cmd_preset(0); // resets status to 'Loaded ...'
+    const presetStatus = bridge.getState().status;
+    outletMessages.length = 0;
+    bridge.cmd_play();
+    expect(bridge.getState().status).toBe(
+      'Ableton Sync is ON — press Play in Live or turn Sync OFF.'
+    );
+
+    // 2. Uninitialized pattr restore_state('', '0', 'bang', non-string) must be ignored cleanly
+    bridge.set_status(presetStatus);
+    for (const emptyPattr of ['', '   ', '0', 'bang', 0, undefined]) {
+      outletMessages.length = 0;
+      bridge.restore_state(emptyPattr as string);
+      expect(bridge.getState().status).toBe(presetStatus);
+      expect(outletMessages).toEqual([]);
+    }
+
+    // Corrupt non-empty blob still surfaces restore error notice
+    outletMessages.length = 0;
+    bridge.restore_state('%%%corrupted%%%');
+    expect(bridge.getState().status.toLowerCase()).toContain('could not restore saved state');
+    expect(outletMessages.some(([, m]) => Array.isArray(m) && m[0] === 'status')).toBe(true);
+
+    // 3. onLiveTempo during active standalone playback updates metro_ms WITHOUT re-emitting metro_out
+    bridge.cmd_sync(0);
+    bridge.cmd_play(1);
+    expect(bridge.getState().standalonePlaying).toBe(true);
+    outletMessages.length = 0;
+    bridge.live_tempo(150);
+    expect(outletMessages).toContainEqual([0, ['bpm_out', 150]]);
+    expect(outletMessages).toContainEqual([0, ['metro_ms', 400]]);
+    expect(
+      outletMessages.some(([, m]) => Array.isArray(m) && m[0] === 'metro_out')
+    ).toBe(false);
+
+    // 4. sync_window reads patcher.wind.size, clamps via sanitizeCanvasSize, updates box.rect + triggers resize when changed
+    const redrawsBeforeIdleSync = redrawCount;
+    bridge.sync_window();
+    expect(redrawCount).toBe(redrawsBeforeIdleSync);
+    expect(box.rect).toEqual([0, 0, 860, 640]);
+
+    patcher.wind.size = [1040, 720];
+    bridge.sync_window();
+    expect(box.rect).toEqual([0, 0, 1040, 720]);
+    expect(redrawCount).toBe(redrawsBeforeIdleSync + 1);
+    expect(bridge.getRegions().some((r) => r.x + r.width > 900)).toBe(true);
+
+    // Calling sync_window again at same dimensions is a no-op
+    bridge.sync_window();
+    expect(redrawCount).toBe(redrawsBeforeIdleSync + 1);
+
+    // Clamps below minimum 320
+    patcher.wind.size = [200, 180];
+    bridge.sync_window();
+    expect(box.rect).toEqual([0, 0, 320, 320]);
+    expect(redrawCount).toBe(redrawsBeforeIdleSync + 2);
+
+    // Guards frozen/read-only box.rect without throwing
+    const frozenBox = Object.freeze({ rect: Object.freeze([0, 0, 860, 640]) as number[] });
+    const frozenPatcher = { wind: { size: [700, 520] } };
+    const frozenBridge = createTonnetzUiBridge({
+      mgraphics: mg,
+      box: frozenBox,
+      patcher: frozenPatcher,
+    });
+    expect(() => frozenBridge.sync_window()).not.toThrow();
+    expect(frozenBridge.getRegions().every((r) => r.x + r.width <= 700)).toBe(true);
+  });
 });

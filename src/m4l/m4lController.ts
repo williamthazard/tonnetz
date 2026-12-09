@@ -50,7 +50,8 @@ export type M4lEffect =
   | { type: 'redraw' }
   | { type: 'status'; message: string }
   | { type: 'create_clip_payload'; payload: M4lClipPayload }
-  | { type: 'standalone_transport'; active: boolean; bpm: number };
+  | { type: 'standalone_transport'; active: boolean; bpm: number }
+  | { type: 'metro_interval'; bpm: number };
 
 export interface M4lViewState {
   progression: Progression;
@@ -909,8 +910,7 @@ export class M4lController {
     };
     if (this.standalonePlaying) {
       effects.push({
-        type: 'standalone_transport',
-        active: true,
+        type: 'metro_interval',
         bpm: clamped,
       });
     }
@@ -935,8 +935,7 @@ export class M4lController {
     };
     if (this.standalonePlaying) {
       effects.push({
-        type: 'standalone_transport',
-        active: true,
+        type: 'metro_interval',
         bpm: clamped,
       });
     }
