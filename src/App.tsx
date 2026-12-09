@@ -56,6 +56,7 @@ export function App({ synth: injectedSynth }: AppProps) {
   }
   const playRequestIdRef = useRef(0);
   const mountedRef = useRef(true);
+  const shiftStagingActiveRef = useRef(false);
   const selectionRef = useRef(state.selection);
   selectionRef.current = state.selection;
 
@@ -172,6 +173,7 @@ export function App({ synth: injectedSynth }: AppProps) {
       }
 
       if (event.key === 'Escape') {
+        shiftStagingActiveRef.current = false;
         if (state.isPlaying || schedulerRef.current?.isRunning()) {
           stopPlayback();
         } else {
@@ -196,11 +198,17 @@ export function App({ synth: injectedSynth }: AppProps) {
 
     const onKeyUp = (event: KeyboardEvent) => {
       if (event.key === 'Shift') {
+        const shouldAudition = shiftStagingActiveRef.current && selectionRef.current.length > 0;
+        shiftStagingActiveRef.current = false;
         dispatch({ type: 'SET_SHIFT_HELD', shiftHeld: false });
+        if (shouldAudition) {
+          auditionTargets(selectionRef.current);
+        }
       }
     };
 
     const onBlur = () => {
+      shiftStagingActiveRef.current = false;
       dispatch({ type: 'SET_SHIFT_HELD', shiftHeld: false });
     };
 
@@ -212,10 +220,11 @@ export function App({ synth: injectedSynth }: AppProps) {
       window.removeEventListener('keyup', onKeyUp);
       window.removeEventListener('blur', onBlur);
     };
-  }, [state.isPlaying, stopPlayback, togglePlay, dispatch]);
+  }, [state.isPlaying, stopPlayback, togglePlay, auditionTargets, dispatch]);
 
   const handleReplaceTarget = useCallback(
     (target: SelectionTarget) => {
+      shiftStagingActiveRef.current = false;
       const next = [target];
       selectionRef.current = next;
       dispatch({ type: 'REPLACE_SELECTION', target });
@@ -226,6 +235,14 @@ export function App({ synth: injectedSynth }: AppProps) {
 
   const handleToggleTarget = useCallback(
     (target: SelectionTarget) => {
+      if (!shiftStagingActiveRef.current) {
+        shiftStagingActiveRef.current = true;
+        const next = [target];
+        selectionRef.current = next;
+        dispatch({ type: 'REPLACE_SELECTION', target });
+        return;
+      }
+
       const current = selectionRef.current;
       const key = targetKey(target);
       const exists = current.some((t) => targetKey(t) === key);
@@ -234,15 +251,13 @@ export function App({ synth: injectedSynth }: AppProps) {
         : [...current, target];
       selectionRef.current = next;
       dispatch({ type: 'TOGGLE_SELECTION', target });
-      if (next.length > 0) {
-        auditionTargets(next);
-      }
     },
-    [dispatch, auditionTargets]
+    [dispatch]
   );
 
   const handleAddTarget = useCallback(
     (target: SelectionTarget) => {
+      shiftStagingActiveRef.current = false;
       const current = selectionRef.current;
       const key = targetKey(target);
       const alreadyPresent = current.some((t) => targetKey(t) === key);
@@ -256,6 +271,7 @@ export function App({ synth: injectedSynth }: AppProps) {
 
   const handleQuickAddTarget = useCallback(
     (target: SelectionTarget) => {
+      shiftStagingActiveRef.current = false;
       const next = [target];
       selectionRef.current = next;
       dispatch({ type: 'QUICK_ADD_TARGET', target });
@@ -266,6 +282,7 @@ export function App({ synth: injectedSynth }: AppProps) {
 
   const handleSelectStep = useCallback(
     (step: ProgressionStep) => {
+      shiftStagingActiveRef.current = false;
       selectionRef.current = step.targets;
       dispatch({ type: 'SET_SELECTION', targets: step.targets });
       auditionTargets(step.targets);
@@ -294,16 +311,19 @@ export function App({ synth: injectedSynth }: AppProps) {
         presets={STARTER_PRESETS}
         savedProgressions={state.savedProgressions}
         onSelectProgression={(prog) => {
+          shiftStagingActiveRef.current = false;
           stopPlayback();
           dispatch({ type: 'SELECT_PROGRESSION', progression: prog });
         }}
         onRename={(name) => dispatch({ type: 'SET_PROGRESSION_NAME', name })}
         onSave={() => dispatch({ type: 'SAVE_CURRENT' })}
         onNew={() => {
+          shiftStagingActiveRef.current = false;
           stopPlayback();
           dispatch({ type: 'NEW_PROGRESSION' });
         }}
         onDelete={(id) => {
+          shiftStagingActiveRef.current = false;
           stopPlayback();
           dispatch({ type: 'DELETE_SAVED', id });
         }}
@@ -346,6 +366,7 @@ export function App({ synth: injectedSynth }: AppProps) {
           onAddChord={() => dispatch({ type: 'ADD_ACTIVE_CHORD' })}
           onAudition={() => auditionTargets(state.selection)}
           onClearSelection={() => {
+            shiftStagingActiveRef.current = false;
             selectionRef.current = [];
             dispatch({ type: 'CLEAR_SELECTION' });
           }}

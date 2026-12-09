@@ -87,7 +87,7 @@ describe('App end-to-end studio flow', () => {
     vi.restoreAllMocks();
   });
 
-  it('layers two triangles with Shift+click into Cmaj7, appends to progression, and saves to localStorage', async () => {
+  it('stages two triangles silently while Shift is held into Cmaj7, plays on Shift release, and saves to localStorage', async () => {
     const user = userEvent.setup();
     const synth = createStubSynth();
     render(<App synth={synth} />);
@@ -96,16 +96,17 @@ describe('App end-to-end studio flow', () => {
     await user.click(screen.getByRole('button', { name: /clear all/i }));
     expect(screen.getByText(/no chords yet/i)).toBeInTheDocument();
 
-    // Plain click C major triangle
+    // Hold Shift and stage C major + E minor silently -> Cmaj7
+    fireEvent.keyDown(window, { key: 'Shift' });
     fireEvent.pointerDown(screen.getByTestId('t:0,0:M'), {
       pointerId: 1,
       pointerType: 'mouse',
       button: 0,
-      shiftKey: false,
+      shiftKey: true,
     });
     expect(screen.getByRole('button', { name: 'Audition C' })).toBeInTheDocument();
+    expect(synth.playAudition).not.toHaveBeenCalled();
 
-    // Shift+click E minor triangle -> Cmaj7
     fireEvent.pointerDown(screen.getByTestId('t:0,1:m'), {
       pointerId: 1,
       pointerType: 'mouse',
@@ -113,6 +114,14 @@ describe('App end-to-end studio flow', () => {
       shiftKey: true,
     });
     expect(screen.getByRole('button', { name: 'Audition Cmaj7' })).toBeInTheDocument();
+    expect(synth.playAudition).not.toHaveBeenCalled();
+
+    // Releasing Shift plays the combined Cmaj7 chord once
+    fireEvent.keyUp(window, { key: 'Shift' });
+    await waitFor(() => {
+      expect(synth.playAudition).toHaveBeenCalledTimes(1);
+    });
+    expect(synth.playAudition).toHaveBeenCalledWith([60, 64, 67, 71]);
 
     // Add to progression
     await user.click(screen.getByRole('button', { name: /\+ add chord/i }));
@@ -128,13 +137,110 @@ describe('App end-to-end studio flow', () => {
     expect(window.localStorage.getItem(STORAGE_KEY)).toContain('My Four-Note Sketch');
   });
 
-  it('resets Shift indicator on window blur', () => {
-    render(<App synth={createStubSynth()} />);
+  it('resets Shift indicator and cancels staged audition on window blur', () => {
+    const synth = createStubSynth();
+    render(<App synth={synth} />);
     fireEvent.keyDown(window, { key: 'Shift' });
-    expect(screen.getByText(/shift held — click to layer/i)).toBeInTheDocument();
+    expect(screen.getByText(/shift held — click silently, release to play/i)).toBeInTheDocument();
 
+    fireEvent.pointerDown(screen.getByTestId('t:0,0:M'), {
+      pointerId: 1,
+      pointerType: 'mouse',
+      button: 0,
+      shiftKey: true,
+    });
     fireEvent.blur(window);
-    expect(screen.getByText(/hold shift to layer/i)).toBeInTheDocument();
+    expect(screen.getByText(/hold shift to stage chord/i)).toBeInTheDocument();
+
+    fireEvent.keyUp(window, { key: 'Shift' });
+    expect(synth.playAudition).not.toHaveBeenCalled();
+  });
+
+  it('supports consecutive fresh Shift-hold 3-triangle chords, unstaging, empty Shift release, and Escape cancel', async () => {
+    const synth = createStubSynth();
+    render(<App synth={synth} />);
+
+    // Starting preset already has Dm7 selected; pressing/releasing Shift alone stays silent
+    fireEvent.keyDown(window, { key: 'Shift' });
+    fireEvent.keyUp(window, { key: 'Shift' });
+    expect(synth.playAudition).not.toHaveBeenCalled();
+
+    // First Shift-hold starts fresh 3-triangle chord (C + Em + G -> Cmaj9), silent until release
+    fireEvent.keyDown(window, { key: 'Shift' });
+    fireEvent.pointerDown(screen.getByTestId('t:0,0:M'), {
+      pointerId: 1,
+      pointerType: 'mouse',
+      button: 0,
+      shiftKey: true,
+    });
+    fireEvent.pointerDown(screen.getByTestId('t:0,1:m'), {
+      pointerId: 1,
+      pointerType: 'mouse',
+      button: 0,
+      shiftKey: true,
+    });
+    fireEvent.pointerDown(screen.getByTestId('t:1,0:M'), {
+      pointerId: 1,
+      pointerType: 'mouse',
+      button: 0,
+      shiftKey: true,
+    });
+    expect(screen.getByRole('button', { name: 'Audition Cmaj9' })).toBeInTheDocument();
+    expect(synth.playAudition).not.toHaveBeenCalled();
+
+    fireEvent.keyUp(window, { key: 'Shift' });
+    await waitFor(() => {
+      expect(synth.playAudition).toHaveBeenCalledTimes(1);
+    });
+    expect(synth.playAudition).toHaveBeenLastCalledWith([60, 62, 64, 67, 71]);
+
+    // Second Shift-hold starts a fresh chord (F + Am -> Fmaj7) without Esc, plus unstaging F# or G
+    fireEvent.keyDown(window, { key: 'Shift' });
+    fireEvent.pointerDown(screen.getByTestId('t:-1,0:M'), {
+      pointerId: 1,
+      pointerType: 'mouse',
+      button: 0,
+      shiftKey: true,
+    });
+    fireEvent.pointerDown(screen.getByTestId('t:1,0:M'), {
+      pointerId: 1,
+      pointerType: 'mouse',
+      button: 0,
+      shiftKey: true,
+    });
+    fireEvent.pointerDown(screen.getByTestId('t:1,0:M'), {
+      pointerId: 1,
+      pointerType: 'mouse',
+      button: 0,
+      shiftKey: true,
+    });
+    fireEvent.pointerDown(screen.getByTestId('t:-1,1:m'), {
+      pointerId: 1,
+      pointerType: 'mouse',
+      button: 0,
+      shiftKey: true,
+    });
+    expect(screen.getByRole('button', { name: 'Audition Fmaj7' })).toBeInTheDocument();
+    expect(synth.playAudition).toHaveBeenCalledTimes(1);
+
+    fireEvent.keyUp(window, { key: 'Shift' });
+    await waitFor(() => {
+      expect(synth.playAudition).toHaveBeenCalledTimes(2);
+    });
+    expect(synth.playAudition).toHaveBeenLastCalledWith([53, 57, 60, 64]);
+
+    // Pressing Escape mid-Shift-hold clears selection and suppresses audition on Shift release
+    fireEvent.keyDown(window, { key: 'Shift' });
+    fireEvent.pointerDown(screen.getByTestId('t:0,0:M'), {
+      pointerId: 1,
+      pointerType: 'mouse',
+      button: 0,
+      shiftKey: true,
+    });
+    fireEvent.keyDown(window, { key: 'Escape' });
+    fireEvent.keyUp(window, { key: 'Shift' });
+    expect(screen.getByRole('button', { name: 'No chord selected' })).toBeDisabled();
+    expect(synth.playAudition).toHaveBeenCalledTimes(2);
   });
 
   it('supports global Space play/stop, Enter add-chord, and Escape clear/stop without hijacking focused interactive elements', async () => {

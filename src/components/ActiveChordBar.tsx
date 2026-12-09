@@ -41,7 +41,7 @@ export function ActiveChordBar({
             ))
           ) : (
             <span className="chord-hint">
-              Click a triangle or note — hold <kbd>Shift</kbd> (or use multitouch) to layer 7th &amp; 9th chords
+              Click a triangle or note — hold <kbd>Shift</kbd> to stage multi-triangle chords silently (plays on release)
             </span>
           )}
         </div>
@@ -49,7 +49,7 @@ export function ActiveChordBar({
 
       <div className="active-chord-actions">
         <span className={`shift-indicator ${shiftHeld ? 'is-active' : ''}`}>
-          {shiftHeld ? 'Shift held — click to layer' : 'Hold Shift to layer'}
+          {shiftHeld ? 'Shift held — click silently, release to play' : 'Hold Shift to stage chord'}
         </span>
 
         <button

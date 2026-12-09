@@ -73,7 +73,7 @@ Four built-in read-only presets demonstrating both triads and paired-triangle ex
 - `ActiveSelection` holds an ordered list of selected targets (`SelectionTarget[]`: triangles and/or nodes). Its first target supplies `preferredRoot`.
 - **Desktop mouse (`pointerType === 'mouse'`):**
   - Plain click: replaces `ActiveSelection` with `[target]` and immediately auditions the chord. Does **not** alter the progression.
-  - **Shift + click:** toggles `target` in `ActiveSelection` (adds if absent, removes if present) and immediately auditions the combined chord. Holding `Shift` displays a subtle status badge (`Shift held — click to layer`).
+  - **Shift + click:** stages a fresh chord silently while `Shift` is held (the first click starts a fresh selection without playing intermediate triangles, and additional clicks toggle extra triangles/nodes silently); releasing `Shift` sounds the combined chord all at once. Holding `Shift` displays a subtle status badge (`Shift held — click silently, release to play`).
   - Double-click (without Shift) on a single target: appends that single triangle/node chord directly to the progression.
 - **Touchscreen / Pen (`pointerType !== 'mouse'`):**
   - Tracks currently pressed pointers in `activePointers: Map<number, SelectionTarget>` with `touch-action: none` on the SVG lattice.
