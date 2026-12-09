@@ -9,9 +9,11 @@ import {
 } from '../music/tonnetz';
 import type { TonnetzLattice } from '../music/types';
 import {
+  DEFAULT_CANVAS_HEIGHT,
   DEFAULT_M4L_LAYOUT,
   computeViewportTransform,
   latticeToScreen,
+  sanitizeCanvasSize,
   type UiHitRegion,
   type ViewportTransform,
 } from './hitTest';
@@ -43,6 +45,9 @@ export interface M4lRenderResult {
   height: number;
   transform: ViewportTransform;
   regions: UiHitRegion[];
+  visibleStartIndex: number;
+  visibleEndIndex: number;
+  maxVisibleSteps: number;
 }
 
 type RgbaTuple = readonly [number, number, number, number];
@@ -83,16 +88,23 @@ interface ComputedLayout {
   chordReadoutMaxX: number;
   statusReadoutMaxX: number;
   clearAllButton: HeaderButtonLayout;
+  prevPageButton: HeaderButtonLayout | null;
+  nextPageButton: HeaderButtonLayout | null;
   stripSummaryMaxX: number;
   stepCards: StepCardLayout[];
   visibleStartIndex: number;
   visibleEndIndex: number;
+  maxVisibleSteps: number;
   regions: UiHitRegion[];
 }
 
 const DEFAULT_LATTICE = buildTonnetzLattice();
 const FONT_FAMILY = 'Arial';
 const TWO_PI = Math.PI * 2;
+const STRIP_MARGIN_X = 10;
+const STRIP_CARD_GAP = 6;
+const STRIP_MIN_CARD_WIDTH = 86;
+const STRIP_MAX_CARD_WIDTH = 168;
 
 const COLORS = {
   bg: [14 / 255, 17 / 255, 24 / 255, 1] as const,
@@ -136,11 +148,52 @@ const COLORS = {
   disabledText: [100 / 255, 116 / 255, 139 / 255, 1] as const,
 };
 
-function sanitizeDimension(value: number, fallback: number, minVal: number): number {
-  if (typeof value !== 'number' || !isFinite(value) || value < minVal) {
-    return fallback;
+/** Computes how many progression step cards fit concurrently across `width`. */
+export function getStepStripMaxVisible(width: number): number {
+  const safe = sanitizeCanvasSize(width, DEFAULT_CANVAS_HEIGHT);
+  const innerWidth = safe.width - STRIP_MARGIN_X * 2;
+  return Math.max(
+    1,
+    Math.floor((innerWidth + STRIP_CARD_GAP) / (STRIP_MIN_CARD_WIDTH + STRIP_CARD_GAP))
+  );
+}
+
+/** Clamps a progression strip scroll offset safely to `[0, Math.max(0, stepCount - maxVisible)]`. */
+export function clampStepScrollOffset(
+  scrollOffset: number | undefined,
+  stepCount: number,
+  maxVisible: number
+): number {
+  if (stepCount <= maxVisible || maxVisible <= 0) {
+    return 0;
   }
-  return value;
+  const maxOffset = Math.max(0, stepCount - maxVisible);
+  const raw =
+    typeof scrollOffset === 'number' && isFinite(scrollOffset)
+      ? Math.floor(scrollOffset)
+      : 0;
+  return Math.max(0, Math.min(maxOffset, raw));
+}
+
+/** Adjusts `currentOffset` minimally so `targetStepIndex` is visible in `[offset, offset + maxVisible)`. */
+export function revealStepInWindow(
+  currentOffset: number,
+  targetStepIndex: number,
+  stepCount: number,
+  maxVisible: number
+): number {
+  const clampedCurrent = clampStepScrollOffset(currentOffset, stepCount, maxVisible);
+  if (stepCount <= maxVisible || maxVisible <= 0) {
+    return 0;
+  }
+  const safeTarget = Math.max(0, Math.min(stepCount - 1, Math.floor(targetStepIndex)));
+  let nextOffset = clampedCurrent;
+  if (safeTarget < clampedCurrent) {
+    nextOffset = safeTarget;
+  } else if (safeTarget >= clampedCurrent + maxVisible) {
+    nextOffset = safeTarget - maxVisible + 1;
+  }
+  return clampStepScrollOffset(nextOffset, stepCount, maxVisible);
 }
 
 function setColor(mg: MgraphicsLike, rgba: RgbaTuple): void {
@@ -202,6 +255,21 @@ function fitTextToWidth(mg: MgraphicsLike, text: string, maxWidth: number): stri
   return measureText(mg, text.slice(0, 1))[0] <= maxWidth ? text.slice(0, 1) : '';
 }
 
+function paintMeasuredCenteredText(
+  mg: MgraphicsLike,
+  text: string,
+  centerX: number,
+  centerY: number,
+  color: RgbaTuple
+): void {
+  const dims = measureText(mg, text);
+  const tx = centerX - dims[0] / 2;
+  const ty = centerY + dims[1] * 0.35;
+  setColor(mg, color);
+  mg.move_to(tx, ty);
+  mg.show_text(text);
+}
+
 function drawCenteredText(
   mg: MgraphicsLike,
   text: string,
@@ -215,12 +283,28 @@ function drawCenteredText(
   }
   mg.select_font_face(FONT_FAMILY);
   mg.set_font_size(fontSize);
-  const dims = measureText(mg, text);
-  const tx = centerX - dims[0] / 2;
-  const ty = centerY + dims[1] * 0.35;
-  setColor(mg, color);
-  mg.move_to(tx, ty);
-  mg.show_text(text);
+  paintMeasuredCenteredText(mg, text, centerX, centerY, color);
+}
+
+function drawFittedCenteredText(
+  mg: MgraphicsLike,
+  text: string,
+  centerX: number,
+  centerY: number,
+  maxWidth: number,
+  color: RgbaTuple,
+  fontSize: number
+): void {
+  if (text.length === 0 || maxWidth <= 4) {
+    return;
+  }
+  mg.select_font_face(FONT_FAMILY);
+  mg.set_font_size(fontSize);
+  const fitted = fitTextToWidth(mg, text, maxWidth);
+  if (fitted.length === 0) {
+    return;
+  }
+  paintMeasuredCenteredText(mg, fitted, centerX, centerY, color);
 }
 
 function drawLeftText(
@@ -248,33 +332,88 @@ function drawLeftText(
   mg.show_text(fitted);
 }
 
+interface ButtonSpec {
+  id: string;
+  label: string;
+  displayText: string;
+  width: number;
+  action: UiHitRegion['action'];
+  fill: RgbaTuple;
+  stroke: RgbaTuple;
+  textColor: RgbaTuple;
+}
+
+function layoutRightAlignedRow(
+  specs: readonly ButtonSpec[],
+  rowY: number,
+  rowH: number,
+  safeWidth: number,
+  marginX: number,
+  btnGap: number,
+  regionsOut: UiHitRegion[]
+): { buttons: HeaderButtonLayout[]; leftEdge: number } {
+  const maxRowWidth = Math.max(40, safeWidth - marginX * 2);
+  let totalWidths = 0;
+  for (let i = 0; i < specs.length; i++) {
+    totalWidths += specs[i].width;
+  }
+  const naturalTotal = totalWidths + Math.max(0, specs.length - 1) * btnGap;
+  const effectiveGap = naturalTotal > maxRowWidth ? 3 : btnGap;
+  const availableWidths = Math.max(
+    specs.length * 16,
+    maxRowWidth - Math.max(0, specs.length - 1) * effectiveGap
+  );
+  const scale = totalWidths > availableWidths ? availableWidths / totalWidths : 1;
+
+  const buttons: HeaderButtonLayout[] = [];
+  let cursorRight = safeWidth - marginX;
+  for (let i = specs.length - 1; i >= 0; i--) {
+    const spec = specs[i];
+    const width =
+      scale < 1 ? Math.max(16, Math.floor(spec.width * scale)) : spec.width;
+    const x = cursorRight - width;
+    const region: UiHitRegion = {
+      id: spec.id,
+      x,
+      y: rowY,
+      width,
+      height: rowH,
+      action: spec.action,
+      label: spec.label,
+    };
+    buttons.unshift({
+      region,
+      displayText: spec.displayText,
+      fill: spec.fill,
+      stroke: spec.stroke,
+      textColor: spec.textColor,
+    });
+    cursorRight = x - effectiveGap;
+  }
+  for (let i = 0; i < buttons.length; i++) {
+    regionsOut.push(buttons[i].region);
+  }
+  return { buttons, leftEdge: cursorRight };
+}
+
 function buildLayout(
   viewState: M4lViewState,
   width: number,
   height: number,
-  lattice: TonnetzLattice
+  lattice: TonnetzLattice,
+  scrollOffset?: number
 ): ComputedLayout {
-  const safeWidth = sanitizeDimension(width, 860, 480);
-  const safeHeight = sanitizeDimension(height, 640, 360);
+  const safeSize = sanitizeCanvasSize(width, height);
+  const safeWidth = safeSize.width;
+  const safeHeight = safeSize.height;
   const transform = computeViewportTransform(lattice, safeWidth, safeHeight, DEFAULT_M4L_LAYOUT);
 
-  const marginX = 10;
+  const marginX = STRIP_MARGIN_X;
   const btnGap = 6;
   const regions: UiHitRegion[] = [];
 
   // Header Row 1 buttons (right-aligned)
-  const row1Y = 4;
-  const row1H = 22;
-  const row1Specs: Array<{
-    id: string;
-    label: string;
-    displayText: string;
-    width: number;
-    action: UiHitRegion['action'];
-    fill: RgbaTuple;
-    stroke: RgbaTuple;
-    textColor: RgbaTuple;
-  }> = [
+  const row1Specs: ButtonSpec[] = [
     {
       id: 'btn-add',
       label: 'Add',
@@ -316,48 +455,12 @@ function buildLayout(
       textColor: COLORS.text,
     },
   ];
-
-  const row1Buttons: HeaderButtonLayout[] = [];
-  let cursorRight = safeWidth - marginX;
-  for (let i = row1Specs.length - 1; i >= 0; i--) {
-    const spec = row1Specs[i];
-    const x = cursorRight - spec.width;
-    const region: UiHitRegion = {
-      id: spec.id,
-      x,
-      y: row1Y,
-      width: spec.width,
-      height: row1H,
-      action: spec.action,
-      label: spec.label,
-    };
-    row1Buttons.unshift({
-      region,
-      displayText: spec.displayText,
-      fill: spec.fill,
-      stroke: spec.stroke,
-      textColor: spec.textColor,
-    });
-    cursorRight = x - btnGap;
-  }
-  const chordReadoutMaxX = cursorRight;
-  for (let i = 0; i < row1Buttons.length; i++) {
-    regions.push(row1Buttons[i].region);
-  }
+  const row1Layout = layoutRightAlignedRow(row1Specs, 4, 22, safeWidth, marginX, btnGap, regions);
+  const row1Buttons = row1Layout.buttons;
+  const chordReadoutMaxX = row1Layout.leftEdge;
 
   // Header Row 2 buttons (right-aligned)
-  const row2Y = 30;
-  const row2H = 22;
-  const row2Specs: Array<{
-    id: string;
-    label: string;
-    displayText: string;
-    width: number;
-    action: UiHitRegion['action'];
-    fill: RgbaTuple;
-    stroke: RgbaTuple;
-    textColor: RgbaTuple;
-  }> = [
+  const row2Specs: ButtonSpec[] = [
     {
       id: 'btn-play',
       label: 'Play',
@@ -409,34 +512,9 @@ function buildLayout(
       textColor: COLORS.dangerText,
     },
   ];
-
-  const row2Buttons: HeaderButtonLayout[] = [];
-  cursorRight = safeWidth - marginX;
-  for (let i = row2Specs.length - 1; i >= 0; i--) {
-    const spec = row2Specs[i];
-    const x = cursorRight - spec.width;
-    const region: UiHitRegion = {
-      id: spec.id,
-      x,
-      y: row2Y,
-      width: spec.width,
-      height: row2H,
-      action: spec.action,
-      label: spec.label,
-    };
-    row2Buttons.unshift({
-      region,
-      displayText: spec.displayText,
-      fill: spec.fill,
-      stroke: spec.stroke,
-      textColor: spec.textColor,
-    });
-    cursorRight = x - btnGap;
-  }
-  const statusReadoutMaxX = cursorRight;
-  for (let i = 0; i < row2Buttons.length; i++) {
-    regions.push(row2Buttons[i].region);
-  }
+  const row2Layout = layoutRightAlignedRow(row2Specs, 30, 22, safeWidth, marginX, btnGap, regions);
+  const row2Buttons = row2Layout.buttons;
+  const statusReadoutMaxX = row2Layout.leftEdge;
 
   // Bottom Progression Strip
   const stripY = safeHeight - transform.stripHeight;
@@ -462,30 +540,83 @@ function buildLayout(
   };
   regions.push(clearAllRegion);
 
-  const stripSummaryMaxX = clearAllX - 8;
-
-  // Step cards
+  // Step cards & pagination
   const steps = viewState.progression.steps;
   const stepCards: StepCardLayout[] = [];
   const innerWidth = safeWidth - marginX * 2;
   const cardY = stripY + 34;
   const cardH = 90;
-  const cardGap = 6;
-  const minCardW = 86;
-  const maxCardW = 168;
+  const cardGap = STRIP_CARD_GAP;
+  const maxCardW = STRIP_MAX_CARD_WIDTH;
+  const maxVisibleSteps = getStepStripMaxVisible(safeWidth);
 
   let visibleStartIndex = 0;
   let visibleEndIndex = steps.length;
+  let prevPageButton: HeaderButtonLayout | null = null;
+  let nextPageButton: HeaderButtonLayout | null = null;
+  let stripSummaryMaxX = clearAllX - 8;
 
   if (steps.length > 0) {
-    const maxVisible = Math.max(1, Math.floor((innerWidth + cardGap) / (minCardW + cardGap)));
-    if (steps.length > maxVisible) {
-      const anchor = viewState.playingStepIndex !== null ? viewState.playingStepIndex : 0;
-      visibleStartIndex = Math.max(
-        0,
-        Math.min(steps.length - maxVisible, anchor - Math.floor(maxVisible / 2))
-      );
-      visibleEndIndex = visibleStartIndex + maxVisible;
+    if (steps.length > maxVisibleSteps) {
+      if (
+        viewState.playingStepIndex !== null &&
+        viewState.playingStepIndex >= 0 &&
+        viewState.playingStepIndex < steps.length
+      ) {
+        visibleStartIndex = Math.max(
+          0,
+          Math.min(
+            steps.length - maxVisibleSteps,
+            viewState.playingStepIndex - Math.floor(maxVisibleSteps / 2)
+          )
+        );
+      } else {
+        visibleStartIndex = clampStepScrollOffset(scrollOffset, steps.length, maxVisibleSteps);
+      }
+      visibleEndIndex = Math.min(steps.length, visibleStartIndex + maxVisibleSteps);
+
+      const pageBtnW = 24;
+      const pageBtnGap = 4;
+      const nextBtnX = clearAllX - btnGap - pageBtnW;
+      const prevBtnX = nextBtnX - pageBtnGap - pageBtnW;
+      const canScrollPrev = viewState.playingStepIndex === null && visibleStartIndex > 0;
+      const canScrollNext =
+        viewState.playingStepIndex === null && visibleEndIndex < steps.length;
+
+      const prevRegion: UiHitRegion = {
+        id: 'btn-steps-prev',
+        x: prevBtnX,
+        y: clearAllY,
+        width: pageBtnW,
+        height: clearAllH,
+        action: { kind: 'scroll_steps_prev' },
+        label: '<',
+      };
+      const nextRegion: UiHitRegion = {
+        id: 'btn-steps-next',
+        x: nextBtnX,
+        y: clearAllY,
+        width: pageBtnW,
+        height: clearAllH,
+        action: { kind: 'scroll_steps_next' },
+        label: '>',
+      };
+      prevPageButton = {
+        region: prevRegion,
+        displayText: '<',
+        fill: COLORS.surfaceElevated,
+        stroke: COLORS.border,
+        textColor: canScrollPrev ? COLORS.text : COLORS.disabledText,
+      };
+      nextPageButton = {
+        region: nextRegion,
+        displayText: '>',
+        fill: COLORS.surfaceElevated,
+        stroke: COLORS.border,
+        textColor: canScrollNext ? COLORS.text : COLORS.disabledText,
+      };
+      regions.push(prevRegion, nextRegion);
+      stripSummaryMaxX = prevBtnX - 8;
     }
 
     const visibleCount = visibleEndIndex - visibleStartIndex;
@@ -602,10 +733,13 @@ function buildLayout(
     chordReadoutMaxX,
     statusReadoutMaxX,
     clearAllButton,
+    prevPageButton,
+    nextPageButton,
     stripSummaryMaxX,
     stepCards,
     visibleStartIndex,
     visibleEndIndex,
+    maxVisibleSteps,
     regions,
   };
 }
@@ -618,9 +752,10 @@ export function computeM4lLayoutRegions(
   viewState: M4lViewState,
   width: number,
   height: number,
-  lattice: TonnetzLattice = DEFAULT_LATTICE
+  lattice: TonnetzLattice = DEFAULT_LATTICE,
+  scrollOffset?: number
 ): UiHitRegion[] {
-  return buildLayout(viewState, width, height, lattice).regions;
+  return buildLayout(viewState, width, height, lattice, scrollOffset).regions;
 }
 
 function drawButton(
@@ -630,12 +765,12 @@ function drawButton(
 ): void {
   const { region, displayText, fill, stroke, textColor } = btn;
   fillAndStrokeRect(mg, region.x, region.y, region.width, region.height, fill, stroke, 1);
-  const label = fitTextToWidth(mg, displayText, region.width - 8);
-  drawCenteredText(
+  drawFittedCenteredText(
     mg,
-    label,
+    displayText,
     region.x + region.width / 2,
     region.y + region.height / 2,
+    region.width - 8,
     textColor,
     fontSize
   );
@@ -651,12 +786,12 @@ function drawSmallButton(
   fontSize: number = 10
 ): void {
   fillAndStrokeRect(mg, region.x, region.y, region.width, region.height, fill, stroke, 1);
-  const fitted = fitTextToWidth(mg, text, region.width - 4);
-  drawCenteredText(
+  drawFittedCenteredText(
     mg,
-    fitted,
+    text,
     region.x + region.width / 2,
     region.y + region.height / 2,
+    region.width - 4,
     textColor,
     fontSize
   );
@@ -673,9 +808,10 @@ export function renderM4lLattice(
   width: number,
   height: number,
   regionsOut?: UiHitRegion[],
-  lattice: TonnetzLattice = DEFAULT_LATTICE
+  lattice: TonnetzLattice = DEFAULT_LATTICE,
+  scrollOffset?: number
 ): M4lRenderResult {
-  const layout = buildLayout(viewState, width, height, lattice);
+  const layout = buildLayout(viewState, width, height, lattice, scrollOffset);
   const { transform } = layout;
 
   if (regionsOut) {
@@ -900,7 +1036,7 @@ export function renderM4lLattice(
     chordText,
     10,
     15,
-    Math.max(40, layout.chordReadoutMaxX - 10),
+    Math.max(0, layout.chordReadoutMaxX - 10),
     COLORS.text,
     13
   );
@@ -912,7 +1048,7 @@ export function renderM4lLattice(
     statusLine,
     10,
     41,
-    Math.max(40, layout.statusReadoutMaxX - 10),
+    Math.max(0, layout.statusReadoutMaxX - 10),
     COLORS.textMuted,
     10.5
   );
@@ -937,28 +1073,48 @@ export function renderM4lLattice(
     1
   );
 
+  const stepsCount = viewState.progression.steps.length;
   const totalBeats = getTotalBeats(viewState.progression.steps);
   const presetLabel =
     viewState.presetIndex >= 0 && viewState.presetIndex < STARTER_PRESETS.length
       ? STARTER_PRESETS[viewState.presetIndex].name
       : viewState.progression.name;
   const stripTitle =
-    'Progression (' +
-    viewState.progression.steps.length +
-    ' steps, ' +
-    totalBeats +
-    'b)  ·  ' +
-    presetLabel;
+    stepsCount > layout.maxVisibleSteps && layout.stepCards.length > 0
+      ? 'Progression (' +
+        stepsCount +
+        ') · ' +
+        (layout.visibleStartIndex + 1) +
+        '–' +
+        layout.visibleEndIndex +
+        '/' +
+        stepsCount +
+        ' · ' +
+        totalBeats +
+        'b · ' +
+        presetLabel
+      : 'Progression (' +
+        stepsCount +
+        ' steps, ' +
+        totalBeats +
+        'b)  ·  ' +
+        presetLabel;
 
   drawLeftText(
     mg,
     stripTitle,
     10,
     stripY + 17,
-    Math.max(40, layout.stripSummaryMaxX - 10),
+    Math.max(0, layout.stripSummaryMaxX - 10),
     COLORS.textMuted,
     11
   );
+  if (layout.prevPageButton) {
+    drawButton(mg, layout.prevPageButton, 10.5);
+  }
+  if (layout.nextPageButton) {
+    drawButton(mg, layout.nextPageButton, 10.5);
+  }
   drawButton(mg, layout.clearAllButton, 10.5);
 
   if (layout.stepCards.length === 0) {
@@ -1024,12 +1180,12 @@ export function renderM4lLattice(
         card.isPlaying ? COLORS.goldStroke : COLORS.border,
         1
       );
-      const fittedChord = fitTextToWidth(mg, card.label, card.selectRegion.width - 8);
-      drawCenteredText(
+      drawFittedCenteredText(
         mg,
-        fittedChord,
+        card.label,
         card.selectRegion.x + card.selectRegion.width / 2,
         card.selectRegion.y + card.selectRegion.height / 2,
+        card.selectRegion.width - 8,
         card.isPlaying ? COLORS.playingText : COLORS.text,
         11.5
       );
@@ -1069,5 +1225,8 @@ export function renderM4lLattice(
     height: layout.height,
     transform,
     regions: layout.regions,
+    visibleStartIndex: layout.visibleStartIndex,
+    visibleEndIndex: layout.visibleEndIndex,
+    maxVisibleSteps: layout.maxVisibleSteps,
   };
 }

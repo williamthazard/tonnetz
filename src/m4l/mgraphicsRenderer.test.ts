@@ -12,7 +12,11 @@ import {
 } from './hitTest';
 import { createTonnetzLomBridge } from './lomEntry';
 import { M4lController } from './m4lController';
-import { renderM4lLattice, type MgraphicsLike } from './mgraphicsRenderer';
+import {
+  computeM4lLayoutRegions,
+  renderM4lLattice,
+  type MgraphicsLike,
+} from './mgraphicsRenderer';
 import { createTonnetzUiBridge, type TonnetzTaskHandle } from './uiEntry';
 
 interface RecordedPolygon {
@@ -41,10 +45,17 @@ interface RecordedText {
   rgba: [number, number, number, number];
 }
 
+interface RecordedTextMeasure {
+  text: string;
+  fontSize: number;
+  fontFace: string | null;
+}
+
 interface SpyMgraphicsRecord {
   initCalls: number;
   textExtentsCalls: number;
   textMeasureCalls: string[];
+  textMeasureEvents: RecordedTextMeasure[];
   polygons: RecordedPolygon[];
   arcs: RecordedArc[];
   rectangles: Array<{
@@ -68,6 +79,7 @@ function createStrictSpyMgraphics(): { mg: MgraphicsLike; record: SpyMgraphicsRe
     initCalls: 0,
     textExtentsCalls: 0,
     textMeasureCalls: [],
+    textMeasureEvents: [],
     polygons: [],
     arcs: [],
     rectangles: [],
@@ -78,6 +90,7 @@ function createStrictSpyMgraphics(): { mg: MgraphicsLike; record: SpyMgraphicsRe
   let currentRgba: [number, number, number, number] = [1, 1, 1, 1];
   let currentLineWidth = 1;
   let currentFontSize = 12;
+  let currentFontFace: string | null = null;
   let cursorX = 0;
   let cursorY = 0;
 
@@ -191,13 +204,20 @@ function createStrictSpyMgraphics(): { mg: MgraphicsLike; record: SpyMgraphicsRe
     set_line_width(width: number): void {
       currentLineWidth = width;
     },
-    select_font_face(_family: string, _slant?: string, _weight?: string): void {},
+    select_font_face(family: string, _slant?: string, _weight?: string): void {
+      currentFontFace = family;
+    },
     set_font_size(size: number): void {
       currentFontSize = size;
     },
     text_measure(text: string): [number, number] {
       record.textMeasureCalls.push(text);
-      return [text.length * 7, 12];
+      record.textMeasureEvents.push({
+        text,
+        fontSize: currentFontSize,
+        fontFace: currentFontFace,
+      });
+      return [text.length * currentFontSize * 0.6, Math.max(10, currentFontSize * 1.1)];
     },
     show_text(text: string): void {
       record.texts.push({
@@ -382,11 +402,48 @@ describe('es5Polyfills', () => {
     m.clear();
     expect(m.size).toBe(0);
 
-    // SameValueZero NaN key equality
-    const nanMap = new FakeMap<number, string>();
+    // SameValueZero NaN key equality, -0 === +0 equality, and '1' !== 1 strict typing
+    const nanMap = new FakeMap<unknown, string>();
     nanMap.set(Number.NaN, 'nan-val');
     expect(nanMap.has(Number.NaN)).toBe(true);
     expect(nanMap.get(Number.NaN)).toBe('nan-val');
+
+    nanMap.set(-0, 'neg-zero');
+    expect(nanMap.has(0)).toBe(true);
+    expect(nanMap.get(0)).toBe('neg-zero');
+    nanMap.set(0, 'pos-zero');
+    expect(nanMap.has(-0)).toBe(true);
+    expect(nanMap.get(-0)).toBe('pos-zero');
+    nanMap.set('1', 'str-one').set(1, 'num-one');
+    expect(nanMap.get('1')).toBe('str-one');
+    expect(nanMap.get(1)).toBe('num-one');
+
+    const sameValueSet = new FakeSet<unknown>([-0, '1', 1]);
+    expect(sameValueSet.size).toBe(3);
+    expect(sameValueSet.has(0)).toBe(true);
+    expect(sameValueSet.has(-0)).toBe(true);
+    sameValueSet.add(0);
+    expect(sameValueSet.size).toBe(3);
+    expect(sameValueSet.has('1')).toBe(true);
+    expect(sameValueSet.has(1)).toBe(true);
+
+    // Non-enumerability of polyfilled Array.prototype.* and String.prototype.startsWith in for..in
+    const fakeArrayInstance = Object.create(Arr.prototype) as Record<string, unknown>;
+    fakeArrayInstance[0] = 'C';
+    fakeArrayInstance[1] = 'G';
+    const arrayForInKeys: string[] = [];
+    for (const key in fakeArrayInstance) {
+      arrayForInKeys.push(key);
+    }
+    expect(arrayForInKeys).toEqual(['0', '1']);
+
+    const fakeStringInstance = Object.create(Str.prototype) as Record<string, unknown>;
+    fakeStringInstance.tag = 'ok';
+    const stringForInKeys: string[] = [];
+    for (const key in fakeStringInstance) {
+      stringForInKeys.push(key);
+    }
+    expect(stringForInKeys).toEqual(['tag']);
 
     // Idempotent second install keeps existing references intact
     const installedAssign = Obj.assign;
@@ -440,14 +497,14 @@ describe('mgraphicsRenderer', () => {
         expect(drawn, `Missing pitch node ${node.id}`).toBe(true);
       }
 
-      // Verify C node label centering uses text_measure([width, height])
+      // Verify C node label centering uses dynamic text_measure([width, height])
       const originNode = lattice.nodeById.get('n:0,0')!;
       const originPos = latticeToScreen(originNode.x, originNode.y, transform);
       const cText = record.texts.find(
         (t) =>
           t.text === 'C' &&
           Math.abs(t.y - originPos.y) < 12 &&
-          Math.abs(t.x - (originPos.x - 3.5)) < 1.5
+          Math.abs(t.x - (originPos.x - (t.fontSize * 0.6) / 2)) < 0.05
       );
       expect(cText).toBeDefined();
 
@@ -624,6 +681,203 @@ describe('mgraphicsRenderer', () => {
     expect(emptySpy.record.polylines).toHaveLength(0);
     expect(emptyRes.regions.some((r) => r.action.kind === 'clear_progression')).toBe(true);
     expect(emptyRes.regions.some((r) => r.action.kind === 'select_step')).toBe(false);
+  });
+
+  it('sets font face and exact font size before fitTextToWidth text_measure for buttons and step card labels', () => {
+    const controller = new M4lController(lattice);
+    controller.clearProgression();
+    for (let i = 0; i < 5; i++) {
+      controller.quickAddTarget({ kind: 'triangle', u: 0, v: 0, quality: 'M' });
+    }
+    // 6th step: Em + C -> Cmaj7/E; clear active selection so header does not render Cmaj7/E
+    controller.setShiftHeld(true);
+    controller.clickLatticeTarget({ kind: 'triangle', u: 0, v: 1, quality: 'm' });
+    controller.clickLatticeTarget({ kind: 'triangle', u: 0, v: 0, quality: 'M' });
+    controller.setShiftHeld(false);
+    controller.addActiveChord();
+    controller.clearSelection();
+
+    const state = controller.getState();
+    const { mg, record } = createStrictSpyMgraphics();
+    renderM4lLattice(mg, state, 640, 500);
+
+    // Every text_measure call must have a fontFace selected
+    expect(record.textMeasureEvents.every((ev) => ev.fontFace === 'Arial')).toBe(true);
+
+    // Clear All button renders at fontSize 10.5 after 11pt stripTitle — first text_measure must already be 10.5
+    const clearAllMeasures = record.textMeasureEvents.filter((ev) => ev.text === 'Clear All');
+    expect(clearAllMeasures.length).toBeGreaterThan(0);
+    expect(clearAllMeasures.every((ev) => ev.fontSize === 10.5)).toBe(true);
+
+    // Step card buttons must measure at their exact font sizes
+    const removeMeasures = record.textMeasureEvents.filter((ev) => ev.text === '×');
+    expect(removeMeasures.length).toBeGreaterThan(0);
+    expect(removeMeasures.every((ev) => ev.fontSize === 10.5)).toBe(true);
+
+    const dupMeasures = record.textMeasureEvents.filter((ev) => ev.text === '+1');
+    expect(dupMeasures.length).toBeGreaterThan(0);
+    expect(dupMeasures.every((ev) => ev.fontSize === 9.5)).toBe(true);
+
+    const arrowMeasures = record.textMeasureEvents.filter(
+      (ev) => ev.text === '←' || ev.text === '→'
+    );
+    expect(arrowMeasures.length).toBeGreaterThan(0);
+    expect(arrowMeasures.every((ev) => ev.fontSize === 10)).toBe(true);
+
+    // Step card chord label (Cmaj7/E) must measure at 11.5 (not stale 10.5 from removeRegion)
+    const chordCardMeasures = record.textMeasureEvents.filter((ev) => ev.text === 'Cmaj7/E');
+    expect(chordCardMeasures.length).toBeGreaterThan(0);
+    expect(chordCardMeasures.every((ev) => ev.fontSize === 11.5)).toBe(true);
+  });
+
+  it('paginates > 6 step progressions cleanly while stopped, clamps scrollOffset, and avoids region overlaps', () => {
+    const controller = new M4lController(lattice);
+    // Starter preset has 4 steps; add 4 more -> 8 steps total
+    controller.quickAddTarget({ kind: 'triangle', u: 0, v: 0, quality: 'M' }); // #5 C
+    controller.quickAddTarget({ kind: 'triangle', u: -1, v: 0, quality: 'M' }); // #6 F
+    controller.quickAddTarget({ kind: 'triangle', u: 1, v: 0, quality: 'M' }); // #7 G
+    controller.quickAddTarget({ kind: 'triangle', u: -1, v: 1, quality: 'm' }); // #8 Am
+    const state8 = controller.getState();
+    expect(state8.progression.steps).toHaveLength(8);
+    expect(state8.playingStepIndex).toBeNull();
+
+    // At 640×500 (maxVisible = 6): scrollOffset=0 shows steps 0..5 + '<' / '>' controls + range indicator
+    const page0Spy = createStrictSpyMgraphics();
+    const page0 = renderM4lLattice(page0Spy.mg, state8, 640, 500, undefined, lattice, 0);
+    expect(page0.regions.some((r) => r.action.kind === 'scroll_steps_prev')).toBe(true);
+    expect(page0.regions.some((r) => r.action.kind === 'scroll_steps_next')).toBe(true);
+    expect(page0Spy.record.texts.some((t) => t.text.includes('1–6/8'))).toBe(true);
+
+    const visibleStepIndices0 = page0.regions
+      .filter((r): r is UiHitRegion & { action: { kind: 'select_step'; stepIndex: number } } =>
+        r.action.kind === 'select_step'
+      )
+      .map((r) => r.action.stepIndex);
+    expect(visibleStepIndices0).toEqual([0, 1, 2, 3, 4, 5]);
+
+    for (let i = 0; i < page0.regions.length; i++) {
+      expect(page0.regions[i].x + page0.regions[i].width).toBeLessThanOrEqual(640);
+      expect(page0.regions[i].y + page0.regions[i].height).toBeLessThanOrEqual(500);
+      for (let j = i + 1; j < page0.regions.length; j++) {
+        expect(
+          regionsOverlap(page0.regions[i], page0.regions[j]),
+          `Regions ${page0.regions[i].id} and ${page0.regions[j].id} overlap at 640×500`
+        ).toBe(false);
+      }
+    }
+
+    // Explicit scrollOffset=2 (and out-of-range scrollOffset=99 clamped to 2) reveals steps 2..7 while stopped
+    const pageEndSpy = createStrictSpyMgraphics();
+    const pageEnd = renderM4lLattice(pageEndSpy.mg, state8, 640, 500, undefined, lattice, 99);
+    const visibleStepIndicesEnd = pageEnd.regions
+      .filter((r): r is UiHitRegion & { action: { kind: 'select_step'; stepIndex: number } } =>
+        r.action.kind === 'select_step'
+      )
+      .map((r) => r.action.stepIndex);
+    expect(visibleStepIndicesEnd).toEqual([2, 3, 4, 5, 6, 7]);
+    expect(pageEndSpy.record.texts.some((t) => t.text.includes('3–8/8'))).toBe(true);
+
+    // computeM4lLayoutRegions also honors explicit scrollOffset directly
+    const computedRegionsEnd = computeM4lLayoutRegions(state8, 640, 500, lattice, 2);
+    expect(
+      computedRegionsEnd
+        .filter((r): r is UiHitRegion & { action: { kind: 'select_step'; stepIndex: number } } =>
+          r.action.kind === 'select_step'
+        )
+        .map((r) => r.action.stepIndex)
+    ).toEqual([2, 3, 4, 5, 6, 7]);
+
+    // Negative scrollOffset clamps to 0
+    const negSpy = createStrictSpyMgraphics();
+    const negPage = renderM4lLattice(negSpy.mg, state8, 640, 500, undefined, lattice, -4);
+    const negIndices = negPage.regions
+      .filter((r): r is UiHitRegion & { action: { kind: 'select_step'; stepIndex: number } } =>
+        r.action.kind === 'select_step'
+      )
+      .map((r) => r.action.stepIndex);
+    expect(negIndices).toEqual([0, 1, 2, 3, 4, 5]);
+
+    // While playing step 7 (index 7), renderer centers/keeps step 7 visible regardless of scrollOffset=0
+    controller.setTransportSync(false);
+    controller.toggleStandalonePlay();
+    // 14 beats brings us to step 7 (each of 8 steps is 2b -> beats 14..15 is step index 7)
+    for (let b = 0; b < 15; b++) {
+      controller.onLocalBeatTick(1);
+    }
+    const playingState = controller.getState();
+    expect(playingState.playingStepIndex).toBe(7);
+    const playingSpy = createStrictSpyMgraphics();
+    const playingRes = renderM4lLattice(playingSpy.mg, playingState, 640, 500, undefined, lattice, 0);
+    expect(
+      playingRes.regions.some((r) => r.action.kind === 'select_step' && r.action.stepIndex === 7)
+    ).toBe(true);
+
+    // At 860×640 (maxVisible = 9), add 3 more steps (11 total) -> non-overlapping paging controls + range
+    controller.toggleStandalonePlay();
+    controller.quickAddTarget({ kind: 'triangle', u: 0, v: 0, quality: 'm' });
+    controller.quickAddTarget({ kind: 'triangle', u: 0, v: 1, quality: 'm' });
+    controller.quickAddTarget({ kind: 'triangle', u: 1, v: 0, quality: 'm' });
+    const state11 = controller.getState();
+    expect(state11.progression.steps).toHaveLength(11);
+    const wideSpy = createStrictSpyMgraphics();
+    const widePage = renderM4lLattice(wideSpy.mg, state11, 860, 640, undefined, lattice, 2);
+    expect(widePage.regions.some((r) => r.action.kind === 'scroll_steps_prev')).toBe(true);
+    expect(widePage.regions.some((r) => r.action.kind === 'scroll_steps_next')).toBe(true);
+    expect(wideSpy.record.texts.some((t) => t.text.includes('3–11/11'))).toBe(true);
+    for (let i = 0; i < widePage.regions.length; i++) {
+      for (let j = i + 1; j < widePage.regions.length; j++) {
+        expect(
+          regionsOverlap(widePage.regions[i], widePage.regions[j]),
+          `Regions ${widePage.regions[i].id} and ${widePage.regions[j].id} overlap at 860×640`
+        ).toBe(false);
+      }
+    }
+  });
+
+  it('preserves small 440×340 dimensions and clamps [320, 4096] instead of snapping back to 860×640', () => {
+    const controller = new M4lController(lattice);
+    const state = controller.getState();
+
+    const smallSpy = createStrictSpyMgraphics();
+    const smallRes = renderM4lLattice(smallSpy.mg, state, 440, 340);
+    expect(smallRes.width).toBe(440);
+    expect(smallRes.height).toBe(340);
+    expect(smallRes.transform.width).toBe(440);
+    expect(smallRes.transform.height).toBe(340);
+    expect(smallRes.transform.plotHeight).toBeGreaterThan(0);
+
+    for (let i = 0; i < smallRes.regions.length; i++) {
+      const r = smallRes.regions[i];
+      expect(r.x).toBeGreaterThanOrEqual(0);
+      expect(r.y).toBeGreaterThanOrEqual(0);
+      expect(r.x + r.width).toBeLessThanOrEqual(440);
+      expect(r.y + r.height).toBeLessThanOrEqual(340);
+      for (let j = i + 1; j < smallRes.regions.length; j++) {
+        expect(regionsOverlap(r, smallRes.regions[j])).toBe(false);
+      }
+    }
+
+    // Clamps positive dimensions to [320, 4096], defaults only non-positive/non-finite
+    const minSpy = createStrictSpyMgraphics();
+    const minRes = renderM4lLattice(minSpy.mg, state, 200, 180);
+    expect(minRes.width).toBe(320);
+    expect(minRes.height).toBe(320);
+    for (let i = 0; i < minRes.regions.length; i++) {
+      const r = minRes.regions[i];
+      expect(r.x).toBeGreaterThanOrEqual(0);
+      expect(r.x + r.width).toBeLessThanOrEqual(320);
+      expect(r.y + r.height).toBeLessThanOrEqual(320);
+    }
+
+    const maxSpy = createStrictSpyMgraphics();
+    const maxRes = renderM4lLattice(maxSpy.mg, state, 6000, 5000);
+    expect(maxRes.width).toBe(4096);
+    expect(maxRes.height).toBe(4096);
+
+    const invalidSpy = createStrictSpyMgraphics();
+    const invalidRes = renderM4lLattice(invalidSpy.mg, state, 0, Number.NaN);
+    expect(invalidRes.width).toBe(860);
+    expect(invalidRes.height).toBe(640);
   });
 });
 
@@ -891,5 +1145,251 @@ describe('uiEntry and lomEntry', () => {
     const badResult = lom.create_clip_json('{not-valid-json');
     expect(badResult.ok).toBe(false);
     expect(outletMessages).toEqual([[0, ['status', badResult.message]]]);
+  });
+
+  it('tracks step strip pagination in uiEntry, auto-scrolls on add/duplicate, and re-clamps on remove/clear/restore', () => {
+    const { mg, record } = createStrictSpyMgraphics();
+    const outletMessages: Array<[number, unknown]> = [];
+    const bridge = createTonnetzUiBridge({
+      mgraphics: mg,
+      outlet: (idx, msg) => outletMessages.push([idx, msg]),
+      initialWidth: 640,
+      initialHeight: 500,
+    });
+
+    // Build an 8-step progression at 640×500 (maxVisible = 6)
+    const lattice = bridge.getController().getLattice();
+    const transform = computeViewportTransform(lattice, 640, 500);
+    const cPos = latticeToScreen(
+      lattice.triangleById.get('t:0,0:M')!.centroid.x,
+      lattice.triangleById.get('t:0,0:M')!.centroid.y,
+      transform
+    );
+    bridge.ondblclick(cPos.x, cPos.y); // 5
+    bridge.ondblclick(cPos.x, cPos.y); // 6
+    bridge.ondblclick(cPos.x, cPos.y); // 7 (auto-scrolled to reveal index 6!)
+    bridge.ondblclick(cPos.x, cPos.y); // 8 (auto-scrolled to reveal index 7!)
+
+    expect(bridge.getState().progression.steps).toHaveLength(8);
+    expect(
+      bridge.getRegions().some((r) => r.action.kind === 'select_step' && r.action.stepIndex === 7)
+    ).toBe(true);
+
+    // Click '<' (scroll_steps_prev) to return to page 0 (steps 0..5)
+    const prevBtn = bridge.getRegions().find((r) => r.action.kind === 'scroll_steps_prev');
+    expect(prevBtn).toBeDefined();
+    bridge.onclick(prevBtn!.x + prevBtn!.width / 2, prevBtn!.y + prevBtn!.height / 2);
+    expect(
+      bridge.getRegions().some((r) => r.action.kind === 'select_step' && r.action.stepIndex === 0)
+    ).toBe(true);
+    expect(
+      bridge.getRegions().some((r) => r.action.kind === 'select_step' && r.action.stepIndex === 7)
+    ).toBe(false);
+
+    // Paint should display page 0 range 1–6/8
+    record.texts.length = 0;
+    bridge.paint();
+    expect(record.texts.some((t) => t.text.includes('1–6/8'))).toBe(true);
+
+    // Click '>' (scroll_steps_next) to reveal steps 6 & 7 and make step 8 clickable
+    const nextBtn = bridge.getRegions().find((r) => r.action.kind === 'scroll_steps_next');
+    expect(nextBtn).toBeDefined();
+    bridge.onclick(nextBtn!.x + nextBtn!.width / 2, nextBtn!.y + nextBtn!.height / 2);
+    const step8Select = bridge
+      .getRegions()
+      .find((r) => r.action.kind === 'select_step' && r.action.stepIndex === 7);
+    expect(step8Select).toBeDefined();
+
+    // Clicking step 8 selects it cleanly
+    outletMessages.length = 0;
+    bridge.onclick(step8Select!.x + step8Select!.width / 2, step8Select!.y + step8Select!.height / 2);
+    expect(outletMessages).toContainEqual([0, ['chord_out', 'set', 'C']]);
+
+    // Auto-scroll on cmd_add when currently scrolled back to start
+    bridge.onclick(prevBtn!.x + prevBtn!.width / 2, prevBtn!.y + prevBtn!.height / 2);
+    expect(
+      bridge.getRegions().some((r) => r.action.kind === 'select_step' && r.action.stepIndex === 8)
+    ).toBe(false);
+    bridge.cmd_add(); // 9th step (index 8)
+    expect(bridge.getState().progression.steps).toHaveLength(9);
+    expect(
+      bridge.getRegions().some((r) => r.action.kind === 'select_step' && r.action.stepIndex === 8)
+    ).toBe(true);
+
+    // Auto-scroll on duplicate_step when duplicating the rightmost visible card
+    bridge.onclick(prevBtn!.x + prevBtn!.width / 2, prevBtn!.y + prevBtn!.height / 2);
+    bridge.onclick(prevBtn!.x + prevBtn!.width / 2, prevBtn!.y + prevBtn!.height / 2);
+    const rightmostDup = bridge
+      .getRegions()
+      .find((r) => r.action.kind === 'duplicate_step' && r.action.stepIndex === 5);
+    expect(rightmostDup).toBeDefined();
+    bridge.onclick(rightmostDup!.x + rightmostDup!.width / 2, rightmostDup!.y + rightmostDup!.height / 2);
+    expect(bridge.getState().progression.steps).toHaveLength(10);
+    // Duplicated step at index 6 must now be visible!
+    expect(
+      bridge.getRegions().some((r) => r.action.kind === 'select_step' && r.action.stepIndex === 6)
+    ).toBe(true);
+
+    // Re-clamp when removing steps down to <= 6
+    while (bridge.getState().progression.steps.length > 6) {
+      const removeLast = bridge
+        .getRegions()
+        .filter((r) => r.action.kind === 'remove_step')
+        .pop();
+      expect(removeLast).toBeDefined();
+      bridge.onclick(removeLast!.x + removeLast!.width / 2, removeLast!.y + removeLast!.height / 2);
+    }
+    expect(bridge.getState().progression.steps).toHaveLength(6);
+    expect(bridge.getRegions().some((r) => r.action.kind === 'scroll_steps_next')).toBe(false);
+
+    // Clear and restore re-clamp cleanly
+    bridge.cmd_clear_progression();
+    expect(bridge.getState().progression.steps).toHaveLength(0);
+    expect(bridge.getRegions().some((r) => r.action.kind === 'select_step')).toBe(false);
+
+    const encodedEight = encodeM4lState({
+      version: 1,
+      progression: {
+        id: 'restored-8',
+        name: 'Restored Eight',
+        bpm: 100,
+        octave: 0,
+        steps: Array.from({ length: 8 }, (_, idx) => ({
+          id: 'r-' + idx,
+          beats: 2,
+          targets: [{ kind: 'triangle' as const, u: 0, v: 0, quality: 'M' as const }],
+        })),
+      },
+      velocity: 96,
+      loop: true,
+      transportSync: true,
+    });
+    bridge.restore_state(encodedEight);
+    const restoredNext = bridge.getRegions().find((r) => r.action.kind === 'scroll_steps_next');
+    expect(restoredNext).toBeDefined();
+    bridge.onclick(
+      restoredNext!.x + restoredNext!.width / 2,
+      restoredNext!.y + restoredNext!.height / 2
+    );
+    expect(
+      bridge.getRegions().some((r) => r.action.kind === 'select_step' && r.action.stepIndex === 7)
+    ).toBe(true);
+
+    const encodedTwo = encodeM4lState({
+      version: 1,
+      progression: {
+        id: 'restored-2',
+        name: 'Restored Two',
+        bpm: 100,
+        octave: 0,
+        steps: Array.from({ length: 2 }, (_, idx) => ({
+          id: 't-' + idx,
+          beats: 2,
+          targets: [{ kind: 'triangle' as const, u: 0, v: 0, quality: 'M' as const }],
+        })),
+      },
+      velocity: 96,
+      loop: true,
+      transportSync: true,
+    });
+    bridge.restore_state(encodedTwo);
+    expect(bridge.getRegions().some((r) => r.action.kind === 'scroll_steps_next')).toBe(false);
+    expect(
+      bridge
+        .getRegions()
+        .filter((r) => r.action.kind === 'select_step')
+        .map((r) => (r.action.kind === 'select_step' ? r.action.stepIndex : -1))
+    ).toEqual([0, 1]);
+  });
+
+  it('snaps play_out back to 0 on empty standalone cmd_play and safely coerces invalid boolean inputs', () => {
+    const { mg } = createStrictSpyMgraphics();
+    const outletMessages: Array<[number, unknown]> = [];
+    const bridge = createTonnetzUiBridge({
+      mgraphics: mg,
+      outlet: (idx, msg) => outletMessages.push([idx, msg]),
+    });
+
+    bridge.cmd_sync(0);
+    bridge.cmd_clear_progression();
+
+    // cmd_play(1) on empty standalone progression must emit ['play_out', 'set', 0]
+    outletMessages.length = 0;
+    bridge.cmd_play(1);
+    expect(bridge.getState().isPlaying).toBe(false);
+    expect(outletMessages).toContainEqual([0, ['play_out', 'set', 0]]);
+
+    // cmd_play() (undefined) on empty standalone progression must also emit ['play_out', 'set', 0]
+    outletMessages.length = 0;
+    bridge.cmd_play();
+    expect(bridge.getState().isPlaying).toBe(false);
+    expect(outletMessages).toContainEqual([0, ['play_out', 'set', 0]]);
+
+    // Strict numeric boolean coercion: non-numeric strings evaluate to false (not true!)
+    bridge.cmd_preset(1); // non-empty progression
+    outletMessages.length = 0;
+    bridge.cmd_play('invalid' as unknown as number);
+    expect(bridge.getState().isPlaying).toBe(false);
+    expect(outletMessages).toContainEqual([0, ['play_out', 'set', 0]]);
+
+    bridge.cmd_loop('abc' as unknown as number);
+    expect(bridge.getState().loop).toBe(false);
+
+    bridge.cmd_sync('NaN' as unknown as number);
+    expect(bridge.getState().transportSync).toBe(false);
+
+    bridge.shift('nope' as unknown as number);
+    expect(bridge.getState().shiftHeld).toBe(false);
+
+    bridge.cmd_sync(1);
+    bridge.live_playing('bad' as unknown as number);
+    expect(bridge.getState().livePlaying).toBe(false);
+  });
+
+  it('keeps drawing and hit-testing aligned on 440×340 resize even before paint()', () => {
+    const { mg } = createStrictSpyMgraphics();
+    const outletMessages: Array<[number, unknown]> = [];
+    let currentWidth = 860;
+    let currentHeight = 640;
+
+    const bridge = createTonnetzUiBridge({
+      mgraphics: mg,
+      outlet: (idx, msg) => outletMessages.push([idx, msg]),
+      getSize: () => [currentWidth, currentHeight],
+    });
+
+    bridge.paint();
+    expect(bridge.getRegions().some((r) => r.x + r.width > 440)).toBe(true);
+
+    // Resize via dynamic getSize WITHOUT calling paint() or onresize()
+    currentWidth = 440;
+    currentHeight = 340;
+    const lattice = bridge.getController().getLattice();
+    const smallTransform = computeViewportTransform(lattice, 440, 340);
+    const fTri = lattice.triangleById.get('t:-1,0:M')!; // F major
+    const fPos = latticeToScreen(fTri.centroid.x, fTri.centroid.y, smallTransform);
+
+    outletMessages.length = 0;
+    bridge.onclick(fPos.x, fPos.y);
+    expect(outletMessages).toContainEqual([0, ['chord_out', 'set', 'F']]);
+
+    // Also test explicit onresize(440, 340) without getSize and without paint()
+    const resizeMessages: Array<[number, unknown]> = [];
+    const resizeBridge = createTonnetzUiBridge({
+      mgraphics: mg,
+      outlet: (idx, msg) => resizeMessages.push([idx, msg]),
+      initialWidth: 860,
+      initialHeight: 640,
+    });
+    resizeBridge.paint();
+    resizeBridge.onresize(440, 340);
+
+    // Click 'Add' button at its 440×340 region before paint()
+    const addBtn = resizeBridge.getRegions().find((r) => r.action.kind === 'add_chord');
+    expect(addBtn).toBeDefined();
+    expect(addBtn!.x + addBtn!.width).toBeLessThanOrEqual(440);
+    const prevCount = resizeBridge.getState().progression.steps.length;
+    resizeBridge.onclick(addBtn!.x + addBtn!.width / 2, addBtn!.y + addBtn!.height / 2);
+    expect(resizeBridge.getState().progression.steps).toHaveLength(prevCount + 1);
   });
 });

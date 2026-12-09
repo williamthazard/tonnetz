@@ -1256,6 +1256,9 @@ export class M4lController {
         return this.cyclePreset(action.direction);
       case 'clear_progression':
         return this.clearProgression();
+      case 'scroll_steps_prev':
+      case 'scroll_steps_next':
+        return [];
       case 'select_step':
         return this.selectStep(action.stepIndex);
       case 'cycle_step_beats':

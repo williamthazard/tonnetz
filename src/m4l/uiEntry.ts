@@ -3,12 +3,16 @@ import {
   computeViewportTransform,
   findHitRegion,
   hitTestLattice,
+  sanitizeCanvasSize,
   type UiHitRegion,
 } from './hitTest';
 import { M4lController, type M4lEffect, type M4lViewState } from './m4lController';
 import {
+  clampStepScrollOffset,
   computeM4lLayoutRegions,
+  getStepStripMaxVisible,
   renderM4lLattice,
+  revealStepInWindow,
   type MgraphicsLike,
 } from './mgraphicsRenderer';
 
@@ -92,24 +96,40 @@ function computeMetroMs(bpm: number): number {
   return Math.round(60000 / safeBpm);
 }
 
+function coerceMaxBoolean(value: unknown): boolean {
+  if (typeof value === 'boolean') {
+    return value;
+  }
+  const n = Number(value);
+  return isFinite(n) && n !== 0;
+}
+
+function hasEffectType(effects: readonly M4lEffect[], targetType: M4lEffect['type']): boolean {
+  for (let i = 0; i < effects.length; i++) {
+    if (effects[i].type === targetType) {
+      return true;
+    }
+  }
+  return false;
+}
+
 /**
  * Creates a Max for Live `jsui` bridge wrapping `M4lController`, lattice hit-testing,
  * `mgraphics` rendering, audition release task scheduling, and Max route output messages.
  */
 export function createTonnetzUiBridge(host: TonnetzUiHost = {}): TonnetzUiBridge {
   const controller = new M4lController();
-  let canvasWidth =
-    typeof host.initialWidth === 'number' && isFinite(host.initialWidth) && host.initialWidth > 0
-      ? host.initialWidth
-      : 860;
-  let canvasHeight =
-    typeof host.initialHeight === 'number' &&
-    isFinite(host.initialHeight) &&
-    host.initialHeight > 0
-      ? host.initialHeight
-      : 640;
+  const initialSize = sanitizeCanvasSize(
+    host.initialWidth as number,
+    host.initialHeight as number
+  );
+  let canvasWidth = initialSize.width;
+  let canvasHeight = initialSize.height;
 
   let latestRegions: UiHitRegion[] = [];
+  let latestRegionsWidth = -1;
+  let latestRegionsHeight = -1;
+  let stepScrollOffset = 0;
   let pendingAuditionTask: TonnetzTaskHandle | null = null;
   let auditionScheduleToken = 0;
 
@@ -136,8 +156,9 @@ export function createTonnetzUiBridge(host: TonnetzUiHost = {}): TonnetzUiBridge
         size[0] > 0 &&
         size[1] > 0
       ) {
-        canvasWidth = size[0];
-        canvasHeight = size[1];
+        const safe = sanitizeCanvasSize(size[0], size[1]);
+        canvasWidth = safe.width;
+        canvasHeight = safe.height;
         return [canvasWidth, canvasHeight];
       }
     }
@@ -147,24 +168,47 @@ export function createTonnetzUiBridge(host: TonnetzUiHost = {}): TonnetzUiBridge
       const w = Number(rect[2]) - Number(rect[0]);
       const h = Number(rect[3]) - Number(rect[1]);
       if (isFinite(w) && isFinite(h) && w > 0 && h > 0) {
-        canvasWidth = w;
-        canvasHeight = h;
+        const safe = sanitizeCanvasSize(w, h);
+        canvasWidth = safe.width;
+        canvasHeight = safe.height;
         return [canvasWidth, canvasHeight];
       }
     }
 
+    const safe = sanitizeCanvasSize(canvasWidth, canvasHeight);
+    canvasWidth = safe.width;
+    canvasHeight = safe.height;
     return [canvasWidth, canvasHeight];
+  }
+
+  function syncScrollOffsetAndRegions(width: number, height: number): UiHitRegion[] {
+    const state = controller.getState();
+    const maxVisible = getStepStripMaxVisible(width);
+    stepScrollOffset = clampStepScrollOffset(
+      stepScrollOffset,
+      state.progression.steps.length,
+      maxVisible
+    );
+    latestRegions = computeM4lLayoutRegions(
+      state,
+      width,
+      height,
+      controller.getLattice(),
+      stepScrollOffset
+    );
+    latestRegionsWidth = width;
+    latestRegionsHeight = height;
+    return latestRegions;
   }
 
   function ensureRegions(): UiHitRegion[] {
     const [w, h] = resolveSize();
-    if (latestRegions.length === 0) {
-      latestRegions = computeM4lLayoutRegions(
-        controller.getState(),
-        w,
-        h,
-        controller.getLattice()
-      );
+    if (
+      latestRegions.length === 0 ||
+      latestRegionsWidth !== w ||
+      latestRegionsHeight !== h
+    ) {
+      return syncScrollOffsetAndRegions(w, h);
     }
     return latestRegions;
   }
@@ -272,12 +316,7 @@ export function createTonnetzUiBridge(host: TonnetzUiHost = {}): TonnetzUiBridge
 
     if (shouldRedraw) {
       const [w, h] = resolveSize();
-      latestRegions = computeM4lLayoutRegions(
-        controller.getState(),
-        w,
-        h,
-        controller.getLattice()
-      );
+      syncScrollOffsetAndRegions(w, h);
       if (typeof host.redraw === 'function') {
         host.redraw();
       }
@@ -303,8 +342,66 @@ export function createTonnetzUiBridge(host: TonnetzUiHost = {}): TonnetzUiBridge
 
     const [w, h] = resolveSize();
     const regions = ensureRegions();
+    const hitAction = !isDoubleClick ? findHitRegion(x, y, regions)?.action : undefined;
+
+    if (
+      hitAction &&
+      (hitAction.kind === 'scroll_steps_prev' || hitAction.kind === 'scroll_steps_next')
+    ) {
+      const state = controller.getState();
+      if (state.playingStepIndex === null) {
+        const maxVisible = getStepStripMaxVisible(w);
+        const delta = hitAction.kind === 'scroll_steps_prev' ? -maxVisible : maxVisible;
+        stepScrollOffset = clampStepScrollOffset(
+          stepScrollOffset + delta,
+          state.progression.steps.length,
+          maxVisible
+        );
+        syncScrollOffsetAndRegions(w, h);
+        if (typeof host.redraw === 'function') {
+          host.redraw();
+        }
+      }
+      return;
+    }
+
+    const prevLen = controller.getState().progression.steps.length;
     const transform = computeViewportTransform(controller.getLattice(), w, h);
-    applyEffects(controller.handleCanvasClick(x, y, transform, regions, isDoubleClick));
+    const effects = controller.handleCanvasClick(x, y, transform, regions, isDoubleClick);
+    const nextLen = controller.getState().progression.steps.length;
+    const maxVisible = getStepStripMaxVisible(w);
+
+    if (
+      hitAction &&
+      (hitAction.kind === 'cycle_preset' || hitAction.kind === 'clear_progression')
+    ) {
+      stepScrollOffset = 0;
+    } else if (hitAction && hitAction.kind === 'duplicate_step' && nextLen > prevLen) {
+      stepScrollOffset = revealStepInWindow(
+        stepScrollOffset,
+        hitAction.stepIndex + 1,
+        nextLen,
+        maxVisible
+      );
+    } else if (hitAction && hitAction.kind === 'move_step' && effects.length > 0) {
+      stepScrollOffset = revealStepInWindow(
+        stepScrollOffset,
+        hitAction.stepIndex + hitAction.direction,
+        nextLen,
+        maxVisible
+      );
+    } else if (nextLen > prevLen) {
+      stepScrollOffset = revealStepInWindow(
+        stepScrollOffset,
+        nextLen - 1,
+        nextLen,
+        maxVisible
+      );
+    } else {
+      stepScrollOffset = clampStepScrollOffset(stepScrollOffset, nextLen, maxVisible);
+    }
+
+    applyEffects(effects);
   }
 
   const bridge: TonnetzUiBridge = {
@@ -313,16 +410,25 @@ export function createTonnetzUiBridge(host: TonnetzUiHost = {}): TonnetzUiBridge
         return;
       }
       const [w, h] = resolveSize();
+      const state = controller.getState();
+      stepScrollOffset = clampStepScrollOffset(
+        stepScrollOffset,
+        state.progression.steps.length,
+        getStepStripMaxVisible(w)
+      );
       const regionsOut: UiHitRegion[] = [];
       renderM4lLattice(
         host.mgraphics,
-        controller.getState(),
+        state,
         w,
         h,
         regionsOut,
-        controller.getLattice()
+        controller.getLattice(),
+        stepScrollOffset
       );
       latestRegions = regionsOut;
+      latestRegionsWidth = w;
+      latestRegionsHeight = h;
     },
 
     onclick(
@@ -360,14 +466,10 @@ export function createTonnetzUiBridge(host: TonnetzUiHost = {}): TonnetzUiBridge
         isFinite(height) &&
         height > 0
       ) {
-        canvasWidth = width;
-        canvasHeight = height;
-        latestRegions = computeM4lLayoutRegions(
-          controller.getState(),
-          canvasWidth,
-          canvasHeight,
-          controller.getLattice()
-        );
+        const safe = sanitizeCanvasSize(width, height);
+        canvasWidth = safe.width;
+        canvasHeight = safe.height;
+        syncScrollOffsetAndRegions(canvasWidth, canvasHeight);
         if (typeof host.redraw === 'function') {
           host.redraw();
         }
@@ -375,8 +477,7 @@ export function createTonnetzUiBridge(host: TonnetzUiHost = {}): TonnetzUiBridge
     },
 
     shift(held: number | boolean): void {
-      const flag = typeof held === 'boolean' ? held : Number(held) !== 0;
-      applyEffects(controller.setShiftHeld(flag));
+      applyEffects(controller.setShiftHeld(coerceMaxBoolean(held)));
     },
 
     live_tempo(bpm: number): void {
@@ -384,8 +485,7 @@ export function createTonnetzUiBridge(host: TonnetzUiHost = {}): TonnetzUiBridge
     },
 
     live_playing(playing: number | boolean): void {
-      const flag = typeof playing === 'boolean' ? playing : Number(playing) !== 0;
-      applyEffects(controller.onLivePlaying(flag));
+      applyEffects(controller.onLivePlaying(coerceMaxBoolean(playing)));
     },
 
     live_beat(beat: number): void {
@@ -399,23 +499,23 @@ export function createTonnetzUiBridge(host: TonnetzUiHost = {}): TonnetzUiBridge
 
     cmd_play(value?: number | boolean): void {
       const current = controller.getState();
-      if (current.transportSync) {
-        applyEffects(controller.toggleStandalonePlay());
-        emit(['play_out', 'set', controller.getState().isPlaying ? 1 : 0]);
+      if (
+        current.transportSync ||
+        value === undefined ||
+        coerceMaxBoolean(value) !== current.standalonePlaying
+      ) {
+        const effects = controller.toggleStandalonePlay();
+        applyEffects(effects);
+        if (
+          !hasEffectType(effects, 'sync_state') &&
+          !hasEffectType(effects, 'standalone_transport')
+        ) {
+          emit(['play_out', 'set', controller.getState().isPlaying ? 1 : 0]);
+        }
         return;
       }
 
-      if (value === undefined) {
-        applyEffects(controller.toggleStandalonePlay());
-        return;
-      }
-
-      const desired = typeof value === 'boolean' ? value : Number(value) !== 0;
-      if (desired !== current.standalonePlaying) {
-        applyEffects(controller.toggleStandalonePlay());
-      } else {
-        emit(['play_out', 'set', current.isPlaying ? 1 : 0]);
-      }
+      emit(['play_out', 'set', current.isPlaying ? 1 : 0]);
     },
 
     cmd_loop(value?: number | boolean): void {
@@ -423,8 +523,7 @@ export function createTonnetzUiBridge(host: TonnetzUiHost = {}): TonnetzUiBridge
         applyEffects(controller.toggleLoop());
         return;
       }
-      const desired = typeof value === 'boolean' ? value : Number(value) !== 0;
-      applyEffects(controller.setLoop(desired));
+      applyEffects(controller.setLoop(coerceMaxBoolean(value)));
     },
 
     cmd_sync(value?: number | boolean): void {
@@ -432,8 +531,7 @@ export function createTonnetzUiBridge(host: TonnetzUiHost = {}): TonnetzUiBridge
         applyEffects(controller.toggleTransportSync());
         return;
       }
-      const desired = typeof value === 'boolean' ? value : Number(value) !== 0;
-      applyEffects(controller.setTransportSync(desired));
+      applyEffects(controller.setTransportSync(coerceMaxBoolean(value)));
     },
 
     cmd_octave(tabIndex: number): void {
@@ -458,7 +556,19 @@ export function createTonnetzUiBridge(host: TonnetzUiHost = {}): TonnetzUiBridge
     },
 
     cmd_add(): void {
-      applyEffects(controller.addActiveChord());
+      const prevLen = controller.getState().progression.steps.length;
+      const effects = controller.addActiveChord();
+      const nextLen = controller.getState().progression.steps.length;
+      if (nextLen > prevLen) {
+        const [w] = resolveSize();
+        stepScrollOffset = revealStepInWindow(
+          stepScrollOffset,
+          nextLen - 1,
+          nextLen,
+          getStepStripMaxVisible(w)
+        );
+      }
+      applyEffects(effects);
     },
 
     cmd_audition(): void {
@@ -471,15 +581,30 @@ export function createTonnetzUiBridge(host: TonnetzUiHost = {}): TonnetzUiBridge
 
     cmd_preset(direction?: number): void {
       const dir = direction !== undefined && Number(direction) < 0 ? -1 : 1;
-      applyEffects(controller.cyclePreset(dir));
+      const effects = controller.cyclePreset(dir);
+      stepScrollOffset = 0;
+      applyEffects(effects);
     },
 
     cmd_clear_progression(): void {
-      applyEffects(controller.clearProgression());
+      const effects = controller.clearProgression();
+      stepScrollOffset = 0;
+      applyEffects(effects);
     },
 
     restore_state(encoded: string): void {
-      applyEffects(controller.restoreSerializedState(typeof encoded === 'string' ? encoded : ''));
+      const effects = controller.restoreSerializedState(typeof encoded === 'string' ? encoded : '');
+      if (hasEffectType(effects, 'sync_state')) {
+        stepScrollOffset = 0;
+      } else {
+        const [w] = resolveSize();
+        stepScrollOffset = clampStepScrollOffset(
+          stepScrollOffset,
+          controller.getState().progression.steps.length,
+          getStepStripMaxVisible(w)
+        );
+      }
+      applyEffects(effects);
     },
 
     set_status(message: string): void {

@@ -29,6 +29,11 @@ export interface ViewportTransform {
   offsetY: number;
 }
 
+export const DEFAULT_CANVAS_WIDTH = 860;
+export const DEFAULT_CANVAS_HEIGHT = 640;
+export const MIN_CANVAS_SIZE = 320;
+export const MAX_CANVAS_SIZE = 4096;
+
 export type UiActionHit =
   | { kind: 'add_chord' }
   | { kind: 'audition' }
@@ -40,6 +45,8 @@ export type UiActionHit =
   | { kind: 'panic' }
   | { kind: 'cycle_preset'; direction: -1 | 1 }
   | { kind: 'clear_progression' }
+  | { kind: 'scroll_steps_prev' }
+  | { kind: 'scroll_steps_next' }
   | { kind: 'select_step'; stepIndex: number }
   | { kind: 'cycle_step_beats'; stepIndex: number }
   | { kind: 'move_step'; stepIndex: number; direction: -1 | 1 }
@@ -66,6 +73,33 @@ function sanitizePositive(value: number, fallback: number): number {
 
 function sanitizeNonNegative(value: number, fallback: number): number {
   return typeof value === 'number' && isFinite(value) && value >= 0 ? value : fallback;
+}
+
+function clampCanvasDimension(value: number, fallback: number): number {
+  if (typeof value !== 'number' || !isFinite(value) || value <= 0) {
+    return fallback;
+  }
+  if (value < MIN_CANVAS_SIZE) {
+    return MIN_CANVAS_SIZE;
+  }
+  if (value > MAX_CANVAS_SIZE) {
+    return MAX_CANVAS_SIZE;
+  }
+  return value;
+}
+
+/**
+ * Clamps positive finite canvas dimensions to `[320, 4096]`, falling back to `860×640`
+ * only when non-positive or non-finite so small windows preserve their real size.
+ */
+export function sanitizeCanvasSize(
+  width: number,
+  height: number
+): { width: number; height: number } {
+  return {
+    width: clampCanvasDimension(width, DEFAULT_CANVAS_WIDTH),
+    height: clampCanvasDimension(height, DEFAULT_CANVAS_HEIGHT),
+  };
 }
 
 /**

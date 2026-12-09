@@ -50,6 +50,10 @@ function sameValueZero(a: unknown, b: unknown): boolean {
   return a === b || (typeof a === 'number' && typeof b === 'number' && isNaN(a) && isNaN(b));
 }
 
+function normalizeZero<T>(value: T): T {
+  return value === 0 ? (0 as unknown as T) : value;
+}
+
 function defineNonEnumerable(target: AnyRecord, key: string, value: unknown): void {
   if (typeof Object.defineProperty === 'function') {
     try {
@@ -400,11 +404,12 @@ function createPolyfillMapConstructor(
     key: unknown,
     value: unknown
   ): PolyfillMapLike {
-    const idx = this._indexOfKey(key);
+    const canonicalKey = normalizeZero(key);
+    const idx = this._indexOfKey(canonicalKey);
     if (idx >= 0) {
       this._vals[idx] = value;
     } else {
-      this._keys.push(key);
+      this._keys.push(canonicalKey);
       this._vals.push(value);
       this.size = this._keys.length;
     }
@@ -506,8 +511,9 @@ function createPolyfillSetConstructor(
     this: PolyfillSetLike & { _indexOfValue: (v: unknown) => number },
     value: unknown
   ): PolyfillSetLike {
-    if (this._indexOfValue(value) < 0) {
-      this._keys.push(value);
+    const canonicalValue = normalizeZero(value);
+    if (this._indexOfValue(canonicalValue) < 0) {
+      this._keys.push(canonicalValue);
       this.size = this._keys.length;
     }
     return this;
