@@ -16,6 +16,10 @@ export interface HeaderBarProps {
   onCopyLink: () => void;
   onExportMidi: () => void;
   canExportMidi: boolean;
+  canUndo: boolean;
+  canRedo: boolean;
+  onUndo: () => void;
+  onRedo: () => void;
   midiOpen: boolean;
   midiSnapshot: WebMidiSnapshot;
   outputMode: AudioOutputMode;
@@ -25,6 +29,7 @@ export interface HeaderBarProps {
   onMidiConnect: () => void;
   onMidiPortChange: (portId: string | null) => void;
   onMidiChannelChange: (channel: number) => void;
+  onMidiMelodyChannelChange: (channel: number | null) => void;
   onMidiVelocityChange: (velocity: number) => void;
   onMidiPanic: () => void;
 }
@@ -41,6 +46,10 @@ export function HeaderBar({
   onCopyLink,
   onExportMidi,
   canExportMidi,
+  canUndo,
+  canRedo,
+  onUndo,
+  onRedo,
   midiOpen,
   midiSnapshot,
   outputMode,
@@ -50,6 +59,7 @@ export function HeaderBar({
   onMidiConnect,
   onMidiPortChange,
   onMidiChannelChange,
+  onMidiMelodyChannelChange,
   onMidiVelocityChange,
   onMidiPanic,
 }: HeaderBarProps) {
@@ -127,6 +137,24 @@ export function HeaderBar({
         </div>
 
         <div className="button-group">
+          <button
+            type="button"
+            className="btn"
+            onClick={onUndo}
+            disabled={!canUndo}
+            title="Undo last edit (Cmd/Ctrl+Z)"
+          >
+            Undo
+          </button>
+          <button
+            type="button"
+            className="btn"
+            onClick={onRedo}
+            disabled={!canRedo}
+            title="Redo last edit (Cmd/Ctrl+Shift+Z)"
+          >
+            Redo
+          </button>
           <button type="button" className="btn btn-primary" onClick={onSave}>
             Save
           </button>
@@ -185,6 +213,7 @@ export function HeaderBar({
                 onConnect={onMidiConnect}
                 onPortChange={onMidiPortChange}
                 onChannelChange={onMidiChannelChange}
+                onMelodyChannelChange={onMidiMelodyChannelChange}
                 onVelocityChange={onMidiVelocityChange}
                 onPanic={onMidiPanic}
               />

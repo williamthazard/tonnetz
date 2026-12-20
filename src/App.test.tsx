@@ -371,8 +371,10 @@ describe('App end-to-end studio flow', () => {
     expect(screen.getByLabelText(/progression name/i)).toHaveValue(STARTER_PRESETS[1].name);
     expect(screen.getByTestId('step-card-0')).toHaveTextContent('C');
 
-    // Cycle beats on step 0 (2b -> 4b) and duplicate step 0
+    // Open step duration popover on step 0, pick 4b, and duplicate step 0
     await user.click(screen.getByRole('button', { name: /change duration of step 1/i }));
+    const durationDialog = screen.getByRole('dialog', { name: /duration for step 1/i });
+    await user.click(within(durationDialog).getByRole('button', { name: '4b' }));
     expect(screen.getByRole('button', { name: /change duration of step 1/i })).toHaveTextContent('4b');
     await user.click(screen.getByRole('button', { name: /duplicate step 1/i }));
     expect(screen.getByRole('heading', { name: /progression \(5\)/i })).toBeInTheDocument();
@@ -874,5 +876,353 @@ describe('App end-to-end studio flow', () => {
       screen.getByText('No MIDI output port connected. Open MIDI settings to connect IAC Driver.')
     ).toBeInTheDocument();
     expect(synth.playAudition).not.toHaveBeenCalled();
+  });
+
+  it('transposes Tonnetz lattice, chord cards, active readout, and melody display in lockstep when changing Key', async () => {
+    const user = userEvent.setup();
+    const synth: SynthEngine = {
+      ...createStubSynth(),
+      playMelodyNote: vi.fn(),
+      scheduleMelodyNote: vi.fn(() => ({ cancel: vi.fn() })),
+    };
+
+    render(<App synth={synth} />);
+
+    // Add a melody note at beat 0 on base C5 (72) first
+    await user.click(screen.getByTestId('melody-cell-0-72'));
+    expect(screen.getByTestId('melody-row-label-72')).toHaveTextContent('C5');
+    expect(screen.getAllByTestId(/^melody-note-/)).toHaveLength(1);
+
+    // Select Key = G (7) in TransportBar
+    const keySelect = screen.getByLabelText(/^key$/i) as HTMLSelectElement;
+    expect(keySelect).toHaveAttribute('id', 'key-transpose-select');
+    await user.selectOptions(keySelect, '7');
+
+    // Lattice rotates to G center without altering base coordinates
+    expect(screen.getByTestId('n:0,0')).toHaveTextContent('G');
+    expect(screen.getByTestId('t:0,0:M')).toHaveTextContent('G');
+
+    // Starter Jazz ii-V-I (Dm7, G7, Cmaj7, Am7) transposes to Am7, D7, Gmaj7, Em7
+    expect(screen.getByTestId('step-card-0')).toHaveTextContent('Am7');
+    expect(screen.getByTestId('step-card-1')).toHaveTextContent('D7');
+    expect(screen.getByTestId('step-card-2')).toHaveTextContent('Gmaj7');
+    expect(screen.getByTestId('step-card-3')).toHaveTextContent('Em7');
+
+    // Active chord bar reflects transposed selection (Dm7 -> Am7)
+    expect(screen.getByRole('button', { name: 'Audition Am7' })).toBeInTheDocument();
+
+    // Custom melody is preserved and transposed cleanly in Piano Roll readout (C5 -> G4)
+    expect(screen.getAllByTestId(/^melody-note-/)).toHaveLength(1);
+    expect(screen.getByTestId('melody-row-label-72')).toHaveTextContent('G4');
+
+    // Transpose +1 / -1 buttons step semitones cleanly (G -> Ab -> G)
+    await user.click(screen.getByRole('button', { name: /transpose \+1 semitone/i }));
+    expect(keySelect.value).toBe('8');
+    expect(screen.getByTestId('n:0,0')).toHaveTextContent('Ab');
+    await user.click(screen.getByRole('button', { name: /transpose -1 semitone/i }));
+    expect(keySelect.value).toBe('7');
+  });
+
+  it('opens step duration popover, sets fractional durations with melody sync, closes cleanly on Escape, and exports fractional ticks', async () => {
+    const user = userEvent.setup();
+    const synth = createStubSynth();
+    const capturedBlobs: Blob[] = [];
+    Object.defineProperty(URL, 'createObjectURL', {
+      configurable: true,
+      writable: true,
+      value: vi.fn((blob: Blob) => {
+        capturedBlobs.push(blob);
+        return 'blob:frac-export';
+      }),
+    });
+    Object.defineProperty(URL, 'revokeObjectURL', {
+      configurable: true,
+      writable: true,
+      value: vi.fn(),
+    });
+    const origCreate = document.createElement.bind(document);
+    vi.spyOn(document, 'createElement').mockImplementation((tagName: string) => {
+      const el = origCreate(tagName);
+      if (tagName.toLowerCase() === 'a') {
+        (el as HTMLAnchorElement).click = vi.fn();
+      }
+      return el;
+    });
+
+    render(<App synth={synth} />);
+
+    // Add a melody note inside step 1 (beat 2) so we can verify smart melody shift on step 0 resize
+    await user.click(screen.getByTestId('melody-cell-2-72'));
+    expect(screen.getByTestId('melody-chord-band-0')).toHaveTextContent('2b');
+
+    // Open step 1 duration popover, select 1.5b then nudge -0.25b -> 1.25b
+    const step0BeatBtn = screen.getByRole('button', { name: /change duration of step 1/i });
+    await user.click(step0BeatBtn);
+    const dialog = screen.getByRole('dialog', { name: /duration for step 1/i });
+    await user.click(within(dialog).getByRole('button', { name: '1.5b' }));
+    expect(step0BeatBtn).toHaveTextContent('1.5b');
+    expect(screen.getByTestId('progression-total-beats')).toHaveTextContent('7.5b');
+
+    await user.click(within(dialog).getByRole('button', { name: /-0\.25/i }));
+    expect(step0BeatBtn).toHaveTextContent('1.25b');
+    expect(screen.getByTestId('progression-total-beats')).toHaveTextContent('7.25b');
+    expect(screen.getByTestId('melody-chord-band-0')).toHaveTextContent('1.25b');
+
+    // Pressing Escape closes duration popover, restores focus to step0BeatBtn, and preserves active Dm7 selection
+    await user.keyboard('{Escape}');
+    expect(screen.queryByRole('dialog', { name: /duration for step 1/i })).not.toBeInTheDocument();
+    expect(step0BeatBtn).toHaveFocus();
+    expect(screen.getByRole('button', { name: 'Audition Dm7' })).toBeInTheDocument();
+
+    // Melody note shifted from beat 2 to beat 1.25 (so cell 1.25 has the note)
+    const noteEls = screen.getAllByTestId(/^melody-note-/);
+    expect(noteEls).toHaveLength(1);
+    expect(noteEls[0]).toHaveAttribute('data-start-beat', '1.25');
+
+    // Export .mid and verify total 2 tracks (Format 1) with fractional timing
+    await user.click(screen.getByRole('button', { name: /export \.mid/i }));
+    expect(capturedBlobs).toHaveLength(1);
+    const bytes = await readBlobBytes(capturedBlobs[0]);
+    // Header bytes 8..9 = format (1), 10..11 = ntrks (2)
+    expect((bytes[8] << 8) | bytes[9]).toBe(1);
+    expect((bytes[10] << 8) | bytes[11]).toBe(2);
+  });
+
+  it('generates editable melody, supports Lattice Melody mode + Rest entry, and exports Format 1 transposed .mid', async () => {
+    const user = userEvent.setup();
+    const playMelodyNote = vi.fn();
+    const synth: SynthEngine = {
+      ...createStubSynth(),
+      playMelodyNote,
+      scheduleMelodyNote: vi.fn(() => ({ cancel: vi.fn() })),
+    };
+
+    const capturedBlobs: Blob[] = [];
+    Object.defineProperty(URL, 'createObjectURL', {
+      configurable: true,
+      writable: true,
+      value: vi.fn((blob: Blob) => {
+        capturedBlobs.push(blob);
+        return 'blob:melody-export';
+      }),
+    });
+    Object.defineProperty(URL, 'revokeObjectURL', {
+      configurable: true,
+      writable: true,
+      value: vi.fn(),
+    });
+    const origCreate = document.createElement.bind(document);
+    vi.spyOn(document, 'createElement').mockImplementation((tagName: string) => {
+      const el = origCreate(tagName);
+      if (tagName.toLowerCase() === 'a') {
+        (el as HTMLAnchorElement).click = vi.fn();
+      }
+      return el;
+    });
+
+    render(<App synth={synth} />);
+
+    // Generate melody -> populates editable melody notes
+    await user.selectOptions(screen.getByLabelText(/melody style/i), 'arpeggio');
+    await user.click(screen.getByRole('button', { name: /^generate$/i }));
+    expect(screen.getAllByTestId(/^melody-note-/).length).toBeGreaterThan(0);
+
+    // Clear melody -> empties notes
+    await user.click(screen.getByRole('button', { name: /clear melody/i }));
+    expect(screen.queryAllByTestId(/^melody-note-/)).toHaveLength(0);
+
+    // Transpose to G (7), switch Lattice Entry Mode to Melody, click n:0,0 (G) and + Rest
+    await user.selectOptions(screen.getByLabelText(/^key$/i), '7');
+    await user.click(screen.getByRole('button', { name: /^melody$/i }));
+
+    const stepsBefore = screen.getAllByTestId(/^step-card-/).length;
+    fireEvent.pointerDown(screen.getByTestId('n:0,0'), {
+      pointerId: 1,
+      pointerType: 'mouse',
+      button: 0,
+      shiftKey: false,
+    });
+
+    // Clicking n:0,0 in Melody mode adds a melody note, auditions G4 (67), and keeps chord steps untouched
+    expect(screen.getAllByTestId(/^step-card-/)).toHaveLength(stepsBefore);
+    expect(screen.getAllByTestId(/^melody-note-/)).toHaveLength(1);
+    await waitFor(() => {
+      expect(playMelodyNote).toHaveBeenCalledWith(67, expect.any(Number));
+    });
+
+    // + Rest advances cursor by 0.5b (from 0.5b to 1b), then clicking n:1,0 inserts at beat 1
+    await user.click(screen.getByRole('button', { name: /\+ rest/i }));
+    fireEvent.pointerDown(screen.getByTestId('n:1,0'), {
+      pointerId: 1,
+      pointerType: 'mouse',
+      button: 0,
+      shiftKey: false,
+    });
+    const notes = screen.getAllByTestId(/^melody-note-/);
+    expect(notes).toHaveLength(2);
+    expect(notes[1]).toHaveAttribute('data-start-beat', '1');
+
+    // Export .mid -> Format 1 with 2 tracks containing transposed G chords and melody notes
+    await user.click(screen.getByRole('button', { name: /export \.mid/i }));
+    const bytes = await readBlobBytes(capturedBlobs[0]);
+    expect((bytes[8] << 8) | bytes[9]).toBe(1);
+    expect((bytes[10] << 8) | bytes[11]).toBe(2);
+    const asciiDump = Array.from(bytes)
+      .map((b) => (b >= 32 && b < 127 ? String.fromCharCode(b) : ' '))
+      .join('');
+    expect(asciiDump).toContain('Am7');
+    expect(asciiDump).toContain('Gmaj7');
+    expect(asciiDump).toContain('Melody');
+  });
+
+  it('supports Undo/Redo buttons and Cmd/Ctrl+Z shortcuts while skipping editable controls', async () => {
+    const user = userEvent.setup();
+    const synth = createStubSynth();
+
+    render(<App synth={synth} />);
+
+    const undoBtn = screen.getByRole('button', { name: /^undo$/i });
+    const redoBtn = screen.getByRole('button', { name: /^redo$/i });
+    expect(undoBtn).toBeDisabled();
+    expect(redoBtn).toBeDisabled();
+
+    // 1. Transpose to D (2)
+    const keySelect = screen.getByLabelText(/^key$/i) as HTMLSelectElement;
+    await user.selectOptions(keySelect, '2');
+    expect(keySelect.value).toBe('2');
+    expect(undoBtn).toBeEnabled();
+
+    // 2. Add melody note
+    await user.click(screen.getByTestId('melody-cell-0-72'));
+    expect(screen.getAllByTestId(/^melody-note-/)).toHaveLength(1);
+
+    // Focusing an <input> skips Cmd/Ctrl+Z global undo
+    const nameInput = screen.getByLabelText(/progression name/i);
+    nameInput.focus();
+    fireEvent.keyDown(nameInput, { key: 'z', ctrlKey: true });
+    expect(screen.getAllByTestId(/^melody-note-/)).toHaveLength(1);
+    expect(keySelect.value).toBe('2');
+
+    // Focusing a <select> skips Cmd/Ctrl+Z global undo
+    keySelect.focus();
+    fireEvent.keyDown(keySelect, { key: 'z', metaKey: true });
+    expect(screen.getAllByTestId(/^melody-note-/)).toHaveLength(1);
+
+    // Blurring to body allows Cmd/Ctrl+Z undo -> removes melody note, then undoes transpose
+    nameInput.blur();
+    fireEvent.keyDown(document.body, { key: 'z', metaKey: true });
+    expect(screen.queryAllByTestId(/^melody-note-/)).toHaveLength(0);
+    expect(redoBtn).toBeEnabled();
+
+    await user.click(undoBtn);
+    expect(keySelect.value).toBe('0');
+    expect(undoBtn).toBeDisabled();
+
+    // Cmd/Ctrl+Shift+Z redoes transpose, then Redo button redoes melody note
+    fireEvent.keyDown(document.body, { key: 'z', ctrlKey: true, shiftKey: true });
+    expect(keySelect.value).toBe('2');
+    await user.click(redoBtn);
+    expect(screen.getAllByTestId(/^melody-note-/)).toHaveLength(1);
+    expect(redoBtn).toBeDisabled();
+  });
+
+  it('routes melody notes to the selected Melody Web MIDI channel via MidiPopover', async () => {
+    const user = userEvent.setup();
+    const synth = createStubSynth();
+    const sentMessages: number[][] = [];
+    const iacOutput: MidiOutputPortLike = {
+      id: 'iac-bus-1',
+      name: 'IAC Driver Bus 1',
+      manufacturer: 'Apple Inc.',
+      state: 'connected',
+      connection: 'open',
+      send: vi.fn((data: number[]) => {
+        sentMessages.push([...data]);
+      }),
+      clear: vi.fn(),
+    };
+    const mockAccess: MidiAccessLike = {
+      outputs: new Map([['iac-bus-1', iacOutput]]),
+      onstatechange: null,
+    };
+    const midiEngine = new WebMidiOutputEngine({
+      requestMIDIAccess: vi.fn().mockResolvedValue(mockAccess),
+    });
+    await midiEngine.connect();
+
+    render(<App synth={synth} midiEngine={midiEngine} />);
+
+    await user.click(screen.getByRole('button', { name: /^midi$/i }));
+    const dialog = screen.getByRole('dialog', { name: /ableton live midi settings/i });
+    await user.click(within(dialog).getByRole('button', { name: /^midi$/i }));
+    await user.selectOptions(within(dialog).getByLabelText(/melody channel/i), '4');
+    expect(midiEngine.getSnapshot().melodyChannel).toBe(4);
+    await user.keyboard('{Escape}');
+
+    // Switch to Melody mode and click Tonnetz node n:0,0 -> sends Note On on MIDI Ch 4 (0x93)
+    await user.click(screen.getByRole('button', { name: /^melody$/i }));
+    fireEvent.pointerDown(screen.getByTestId('n:0,0'), {
+      pointerId: 1,
+      pointerType: 'mouse',
+      button: 0,
+      shiftKey: false,
+    });
+
+    await waitFor(() => {
+      expect(sentMessages).toContainEqual([0x93, 72, 96]);
+    });
+  });
+
+  it('rebinds live scheduler and midiEngine cleanly across StrictMode remounts and injected midiEngine changes', async () => {
+    const user = userEvent.setup();
+    const synth: SynthEngine = {
+      ...createStubSynth(),
+      playMelodyNote: vi.fn(),
+      scheduleMelodyNote: vi.fn(() => ({ cancel: vi.fn() })),
+    };
+
+    const { rerender } = render(
+      <StrictMode>
+        <App synth={synth} />
+      </StrictMode>
+    );
+
+    // StrictMode internal engine remount must still bind live scheduler to Play & Stop cleanly
+    await user.click(screen.getByRole('button', { name: /▶ play/i }));
+    await waitFor(() => {
+      expect(screen.getByRole('button', { name: /■ stop/i })).toBeInTheDocument();
+    });
+    expect(synth.scheduleChord).toHaveBeenCalled();
+    await user.click(screen.getByRole('button', { name: /■ stop/i }));
+
+    // Swapping injected midiEngine rebinds MIDI snapshot and Melody Channel callback cleanly
+    const iacOutput: MidiOutputPortLike = {
+      id: 'iac-rebind',
+      name: 'IAC Rebound Port',
+      manufacturer: 'Apple Inc.',
+      state: 'connected',
+      connection: 'open',
+      send: vi.fn(),
+      clear: vi.fn(),
+    };
+    const reboundEngine = new WebMidiOutputEngine({
+      requestMIDIAccess: vi.fn().mockResolvedValue({
+        outputs: new Map([['iac-rebind', iacOutput]]),
+        onstatechange: null,
+      }),
+    });
+    await reboundEngine.connect();
+
+    rerender(
+      <StrictMode>
+        <App synth={synth} midiEngine={reboundEngine} />
+      </StrictMode>
+    );
+
+    await user.click(screen.getByRole('button', { name: /^midi$/i }));
+    const dialog = screen.getByRole('dialog', { name: /ableton live midi settings/i });
+    expect(within(dialog).getByLabelText(/output port/i)).toHaveValue('iac-rebind');
+    await user.selectOptions(within(dialog).getByLabelText(/melody channel/i), '8');
+    expect(reboundEngine.getSnapshot().melodyChannel).toBe(8);
   });
 });

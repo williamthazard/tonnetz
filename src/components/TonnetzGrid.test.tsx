@@ -455,4 +455,53 @@ describe('TonnetzGrid', () => {
     expect(screen.getByTestId('n:0,1')).toHaveClass('is-bass-root');
     expect(screen.getByTestId('n:0,1').querySelector('.tonnetz-bass-ring')).toBeInTheDocument();
   });
+
+  it('routes node and triangle clicks to onInsertMelodyTarget without chord quick-add when entryMode is melody', () => {
+    const gLattice = buildTonnetzLattice(7);
+    const onReplaceTarget = vi.fn();
+    const onToggleTarget = vi.fn();
+    const onQuickAddTarget = vi.fn();
+    const onInsertMelodyTarget = vi.fn();
+
+    const { container } = render(
+      <TonnetzGrid
+        lattice={gLattice}
+        selection={[]}
+        steps={[]}
+        playingStepIndex={null}
+        shiftHeld={false}
+        entryMode="melody"
+        onReplaceTarget={onReplaceTarget}
+        onToggleTarget={onToggleTarget}
+        onAddTarget={vi.fn()}
+        onQuickAddTarget={onQuickAddTarget}
+        onInsertMelodyTarget={onInsertMelodyTarget}
+      />
+    );
+
+    expect(container.querySelector('.tonnetz-stage')).toHaveClass('is-melody-mode');
+    const gNode = screen.getByTestId('n:0,0');
+    expect(gNode).toHaveTextContent('G');
+    expect(gNode).toHaveAttribute('aria-label', expect.stringMatching(/melody note G/i));
+
+    fireEvent.pointerDown(gNode, { pointerId: 1, pointerType: 'mouse', button: 0, shiftKey: true });
+    expect(onInsertMelodyTarget).toHaveBeenCalledTimes(1);
+    expect(onInsertMelodyTarget).toHaveBeenLastCalledWith({ kind: 'node', u: 0, v: 0 });
+    expect(onReplaceTarget).not.toHaveBeenCalled();
+    expect(onToggleTarget).not.toHaveBeenCalled();
+
+    // Double click in melody mode must not trigger chord quick-add
+    fireEvent.doubleClick(screen.getByTestId('t:0,0:M'));
+    expect(onQuickAddTarget).not.toHaveBeenCalled();
+
+    // Keyboard activation in melody mode inserts melody target
+    fireEvent.keyDown(screen.getByTestId('t:0,0:M'), { key: 'Enter' });
+    expect(onInsertMelodyTarget).toHaveBeenCalledTimes(2);
+    expect(onInsertMelodyTarget).toHaveBeenLastCalledWith({
+      kind: 'triangle',
+      u: 0,
+      v: 0,
+      quality: 'M',
+    });
+  });
 });

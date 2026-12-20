@@ -264,9 +264,34 @@ body,
   box-shadow: inset 0 0 0 1px rgba(56, 189, 248, 0.35);
 }
 
+.tonnetz-stage.is-melody-mode {
+  border-color: #a855f7;
+  box-shadow: inset 0 0 0 1px rgba(168, 85, 247, 0.45);
+}
+
+.tonnetz-mode-badge {
+  position: absolute;
+  top: 10px;
+  left: 12px;
+  z-index: 5;
+  padding: 4px 10px;
+  border-radius: 999px;
+  background: rgba(59, 7, 100, 0.92);
+  border: 1px solid #c084fc;
+  color: #f3e8ff;
+  font-size: 0.76rem;
+  font-weight: 600;
+  pointer-events: none;
+}
+
 .tonnetz-stage.is-shift-held .tonnetz-triangle,
 .tonnetz-stage.is-shift-held .tonnetz-node {
   cursor: copy;
+}
+
+.tonnetz-stage.is-melody-mode .tonnetz-triangle,
+.tonnetz-stage.is-melody-mode .tonnetz-node {
+  cursor: crosshair;
 }
 
 .tonnetz-svg {
@@ -602,11 +627,35 @@ kbd {
   color: #bae6fd;
 }
 
+.key-control {
+  display: flex;
+  align-items: center;
+  gap: 4px;
+}
+
+.key-select {
+  min-width: 62px;
+  min-height: 28px;
+  padding: 2px 6px;
+  font-size: 0.8rem;
+}
+
+.progression-strip {
+  position: relative;
+}
+
 .progression-header {
   display: flex;
   align-items: center;
   justify-content: space-between;
   margin-bottom: 8px;
+  gap: 10px;
+}
+
+.progression-title-group {
+  display: flex;
+  align-items: baseline;
+  gap: 10px;
 }
 
 .progression-header h2 {
@@ -614,6 +663,80 @@ kbd {
   font-size: 0.92rem;
   font-weight: 600;
   color: var(--text-muted);
+}
+
+.progression-total-beats {
+  font-size: 0.78rem;
+  font-weight: 600;
+  color: #bae6fd;
+  background: #172554;
+  border: 1px solid #3b82f6;
+  padding: 2px 8px;
+  border-radius: 999px;
+}
+
+.step-duration-popover {
+  position: absolute;
+  bottom: calc(100% + 6px);
+  left: 0;
+  z-index: 35;
+  width: min(360px, 100%);
+  padding: 10px 12px;
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+  background: var(--surface);
+  border: 1px solid #3c4b6e;
+  border-radius: var(--radius);
+  box-shadow: 0 16px 36px rgba(0, 0, 0, 0.55);
+}
+
+.step-duration-popover:focus:not(:focus-visible) {
+  outline: none;
+}
+
+.duration-popover-header {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+}
+
+.duration-popover-title {
+  font-size: 0.86rem;
+  font-weight: 700;
+  color: var(--text);
+}
+
+.duration-chips {
+  display: grid;
+  grid-template-columns: repeat(4, minmax(0, 1fr));
+  gap: 6px;
+}
+
+.duration-chip {
+  min-height: 30px;
+  font-variant-numeric: tabular-nums;
+}
+
+.duration-steppers {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+}
+
+.duration-stepper-btn {
+  min-width: 72px;
+  min-height: 30px;
+  font-variant-numeric: tabular-nums;
+}
+
+.duration-readout {
+  font-size: 0.84rem;
+  font-weight: 600;
+  color: #e0f2fe;
+  font-variant-numeric: tabular-nums;
 }
 
 .progression-empty {
@@ -719,6 +842,346 @@ kbd {
 .step-mini-btn:disabled {
   opacity: 0.35;
   cursor: not-allowed;
+}
+
+.step-beats-btn.is-active {
+  background: #1e3a5f;
+  border-color: var(--accent);
+  color: #bae6fd;
+}
+
+/* Melody Lane */
+.melody-lane {
+  border-top: 1px solid var(--border);
+  padding-top: 10px;
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+}
+
+.melody-lane-header {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+}
+
+.melody-lane-heading {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 8px;
+}
+
+.melody-collapse-btn {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  font-weight: 600;
+  color: var(--text);
+}
+
+.melody-cursor-badge,
+.melody-offscreen-badge {
+  font-size: 0.76rem;
+  font-weight: 600;
+  padding: 2px 8px;
+  border-radius: 999px;
+  border: 1px solid var(--border);
+  background: var(--surface-elevated);
+  color: #cbd5e1;
+  font-variant-numeric: tabular-nums;
+}
+
+.melody-offscreen-badge {
+  border-color: #f59e0b;
+  color: #fde68a;
+}
+
+.melody-mute-group {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+}
+
+.btn-muted-on {
+  background: #7f1d1d;
+  border-color: #f87171;
+  color: #fecaca;
+}
+
+.melody-toolbar {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 10px;
+}
+
+.melody-control-group {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 6px;
+}
+
+.melody-control-label {
+  font-size: 0.78rem;
+  font-weight: 600;
+  color: var(--text-muted);
+}
+
+.melody-segmented {
+  display: inline-flex;
+  gap: 4px;
+}
+
+.melody-style-select {
+  min-height: 28px;
+  padding: 3px 8px;
+  font-size: 0.8rem;
+}
+
+.melody-range-label {
+  font-size: 0.78rem;
+  font-weight: 600;
+  color: #e2e8f0;
+  min-width: 56px;
+  text-align: center;
+  font-variant-numeric: tabular-nums;
+}
+
+.melody-note-inspector {
+  margin-left: auto;
+}
+
+.melody-selected-readout {
+  font-size: 0.78rem;
+  font-weight: 600;
+  color: #fde68a;
+  font-variant-numeric: tabular-nums;
+}
+
+.melody-inspector-hint,
+.melody-empty {
+  font-size: 0.8rem;
+  color: var(--text-muted);
+  margin: 0;
+}
+
+.melody-roll-scroll {
+  max-height: 268px;
+  overflow: auto;
+  border: 1px solid var(--border);
+  border-radius: 8px;
+  background: #101521;
+}
+
+.melody-roll-inner {
+  display: flex;
+  flex-direction: column;
+  min-width: 100%;
+}
+
+.melody-chord-header-row {
+  display: flex;
+  position: sticky;
+  top: 0;
+  z-index: 12;
+  background: #161d2e;
+  border-bottom: 1px solid var(--border);
+}
+
+.melody-pitch-corner {
+  flex: 0 0 56px;
+  position: sticky;
+  left: 0;
+  z-index: 14;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  font-size: 0.72rem;
+  font-weight: 700;
+  color: var(--text-muted);
+  background: #161d2e;
+  border-right: 1px solid var(--border);
+}
+
+.melody-chord-bands {
+  display: flex;
+}
+
+.melody-chord-band {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 4px;
+  min-height: 28px;
+  padding: 2px 8px;
+  border: none;
+  border-right: 1px solid #364566;
+  background: #1a2338;
+  color: var(--text);
+  font-size: 0.78rem;
+  cursor: pointer;
+}
+
+.melody-chord-band:hover {
+  background: #23304d;
+}
+
+.melody-band-chord {
+  font-weight: 700;
+  color: #e2e8f0;
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+.melody-band-beats {
+  font-size: 0.72rem;
+  color: #93c5fd;
+  font-variant-numeric: tabular-nums;
+  flex-shrink: 0;
+}
+
+.melody-roll-body {
+  display: flex;
+}
+
+.melody-pitch-labels {
+  flex: 0 0 56px;
+  position: sticky;
+  left: 0;
+  z-index: 8;
+  background: #131926;
+  border-right: 1px solid var(--border);
+}
+
+.melody-pitch-label {
+  display: flex;
+  align-items: center;
+  justify-content: flex-end;
+  padding-right: 8px;
+  font-size: 0.72rem;
+  font-weight: 600;
+  color: #cbd5e1;
+  border-bottom: 1px solid rgba(43, 53, 77, 0.55);
+  font-variant-numeric: tabular-nums;
+}
+
+.melody-pitch-label.is-black-key {
+  background: #0d121c;
+  color: #94a3b8;
+}
+
+.melody-pitch-label.is-octave-start {
+  border-bottom-color: #475569;
+  color: #f8fafc;
+}
+
+.melody-grid-canvas {
+  position: relative;
+  flex-shrink: 0;
+}
+
+.melody-step-band-bg {
+  position: absolute;
+  top: 0;
+  bottom: 0;
+  border-right: 1px solid #364566;
+  pointer-events: none;
+}
+
+.melody-step-band-bg.is-alt-step {
+  background: rgba(30, 41, 59, 0.25);
+}
+
+.melody-grid-row {
+  position: absolute;
+  left: 0;
+  right: 0;
+  border-bottom: 1px solid rgba(43, 53, 77, 0.48);
+}
+
+.melody-grid-row.is-black-key {
+  background: rgba(8, 12, 20, 0.42);
+}
+
+.melody-grid-row.is-octave-start {
+  border-bottom-color: #475569;
+}
+
+.melody-grid-cell {
+  position: absolute;
+  top: 0;
+  padding: 0;
+  border: none;
+  border-right: 1px solid rgba(51, 65, 85, 0.38);
+  background: transparent;
+  cursor: pointer;
+}
+
+.melody-grid-cell.is-chord-tone {
+  background: rgba(56, 189, 248, 0.14);
+}
+
+.melody-grid-cell.is-chord-tone.is-chord-root {
+  background: rgba(245, 158, 11, 0.18);
+  box-shadow: inset 2px 0 0 rgba(251, 191, 36, 0.5);
+}
+
+.melody-grid-cell:hover {
+  background: rgba(148, 163, 184, 0.24);
+}
+
+.melody-note-bar {
+  position: absolute;
+  z-index: 4;
+  display: flex;
+  align-items: center;
+  padding: 0 6px;
+  border-radius: 5px;
+  border: 1px solid #7dd3fc;
+  background: #0369a1;
+  color: #ffffff;
+  font-size: 0.72rem;
+  font-weight: 700;
+  cursor: pointer;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.melody-note-bar:hover {
+  background: #0284c7;
+}
+
+.melody-note-bar.is-selected {
+  background: #f59e0b;
+  border-color: #fef3c7;
+  color: #0f172a;
+}
+
+.melody-cursor-line {
+  position: absolute;
+  top: 0;
+  bottom: 0;
+  width: 2px;
+  z-index: 6;
+  background: #c084fc;
+  pointer-events: none;
+}
+
+.melody-playhead-line {
+  position: absolute;
+  top: 0;
+  bottom: 0;
+  width: 2px;
+  z-index: 7;
+  background: #fde047;
+  box-shadow: 0 0 8px rgba(253, 224, 71, 0.8);
+  pointer-events: none;
 }
 
 /* Ableton Live Web MIDI Popover */
@@ -839,7 +1302,7 @@ kbd {
 
 .midi-field-row {
   display: grid;
-  grid-template-columns: 96px 1fr;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
   gap: 10px;
   align-items: end;
 }
@@ -939,6 +1402,14 @@ kbd {
 
   .midi-field-row {
     grid-template-columns: 1fr;
+  }
+
+  .melody-note-inspector {
+    margin-left: 0;
+  }
+
+  .step-duration-popover {
+    width: 100%;
   }
 }
 
