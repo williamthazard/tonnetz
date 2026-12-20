@@ -1,15 +1,31 @@
-import { getTargetRootPc, getTargetsPitchClasses, voiceChord } from '../music/tonnetz';
-import type { OctaveOffset, ProgressionStep } from '../music/types';
+import {
+  type MidiNoteEvent,
+  beatToTick16,
+  buildMelodyNoteEvents,
+  tick16ToBeat,
+} from '../music/noteEvents';
+import {
+  getTargetRootPc,
+  getTargetsPitchClasses,
+  normalizeTranspose,
+  voiceChord,
+} from '../music/tonnetz';
+import type { MelodyNote, OctaveOffset, ProgressionStep } from '../music/types';
 import type { ScheduledHandle, SynthEngine } from './synth';
 
 export interface SchedulerConfig {
   bpm: number;
   loop: boolean;
   octave: OctaveOffset;
+  transpose?: number;
+  melody?: readonly MelodyNote[];
+  chordsMuted?: boolean;
+  melodyMuted?: boolean;
 }
 
 export interface SchedulerCallbacks {
   onStepChange: (index: number | null) => void;
+  onPlayheadBeat?: (beat: number | null) => void;
   onStop: () => void;
 }
 
@@ -18,21 +34,47 @@ interface VisualCue {
   time: number;
 }
 
+interface StepBeatSpan {
+  stepIndex: number;
+  startBeat: number;
+  durationBeats: number;
+  step: ProgressionStep;
+}
+
 const TICK_MS = 25;
 const LOOKAHEAD_SEC = 0.1;
 const START_LEAD_SEC = 0.02;
+const DEFAULT_BPM = 100;
+const MIN_BPM = 40;
+const DEFAULT_MELODY_VELOCITY = 96;
+const PLAYHEAD_EPSILON = 1e-6;
+
+function getSafeBpm(bpm: number): number {
+  return Number.isFinite(bpm) ? Math.max(MIN_BPM, bpm) : DEFAULT_BPM;
+}
 
 export class ProgressionScheduler {
   private readonly synth: SynthEngine;
   private timerId: ReturnType<typeof setInterval> | null = null;
   private running = false;
   private steps: ProgressionStep[] = [];
-  private config: SchedulerConfig = { bpm: 100, loop: true, octave: 0 };
+  private stepSpans: StepBeatSpan[] = [];
+  private totalBeats = 0;
+  private melodyEvents: MidiNoteEvent[] = [];
+  private config: SchedulerConfig = { bpm: DEFAULT_BPM, loop: true, octave: 0 };
   private callbacks: SchedulerCallbacks | null = null;
+
+  private anchorTime = 0;
+  private anchorBeat = 0;
+  private nextStepCycle = 0;
   private nextStepIndex = 0;
-  private nextNoteTime = 0;
-  private sequenceEndTime: number | null = null;
+  private nextMelodyCycle = 0;
+  private nextMelodyIndex = 0;
+  private lastScheduledMelodyBeatInCycle = -1;
+  private targetEndCycle: number | null = null;
+  private sequenceEndBeat: number | null = null;
   private activeVisualIndex: number | null = null;
+  private lastReportedPlayheadBeat: number | null = null;
   private visualQueue: VisualCue[] = [];
   private scheduledHandles: Array<{ handle: ScheduledHandle; endTime: number }> = [];
   private runId = 0;
@@ -45,11 +87,146 @@ export class ProgressionScheduler {
     return this.running;
   }
 
+  private buildStepSpans(steps: readonly ProgressionStep[]): void {
+    let cursorTick = 0;
+    const spans: StepBeatSpan[] = [];
+
+    for (let i = 0; i < steps.length; i++) {
+      const step = steps[i];
+      const safeBeats =
+        typeof step.beats === 'number' && Number.isFinite(step.beats) && step.beats > 0
+          ? step.beats
+          : 0;
+      const ticks = safeBeats > 0 ? beatToTick16(safeBeats) : 0;
+      const durationBeats = tick16ToBeat(ticks);
+      spans.push({
+        stepIndex: i,
+        startBeat: tick16ToBeat(cursorTick),
+        durationBeats,
+        step,
+      });
+      cursorTick += ticks;
+    }
+
+    this.stepSpans = spans;
+    this.totalBeats = tick16ToBeat(cursorTick);
+  }
+
+  private rebuildMelodyEvents(): void {
+    const transpose = normalizeTranspose(this.config.transpose ?? 0);
+    this.melodyEvents = buildMelodyNoteEvents(
+      this.config.melody ?? [],
+      this.totalBeats,
+      this.config.octave,
+      DEFAULT_MELODY_VELOCITY,
+      transpose
+    );
+  }
+
+  private beatToTime(absBeat: number, secPerBeat: number): number {
+    return this.anchorTime + (absBeat - this.anchorBeat) * secPerBeat;
+  }
+
+  private timeToBeat(time: number, secPerBeat: number): number {
+    return this.anchorBeat + (time - this.anchorTime) / secPerBeat;
+  }
+
+  private hasPendingStep(): boolean {
+    if (this.stepSpans.length === 0 || this.totalBeats <= 0) {
+      return false;
+    }
+    return this.targetEndCycle === null || this.nextStepCycle <= this.targetEndCycle;
+  }
+
+  private getNextStepAbsBeat(): number {
+    return this.nextStepCycle * this.totalBeats + this.stepSpans[this.nextStepIndex].startBeat;
+  }
+
+  private hasPendingMelody(): boolean {
+    if (this.melodyEvents.length === 0 || this.totalBeats <= 0) {
+      return false;
+    }
+    return this.targetEndCycle === null || this.nextMelodyCycle <= this.targetEndCycle;
+  }
+
+  private getNextMelodyAbsBeat(): number {
+    return this.nextMelodyCycle * this.totalBeats + this.melodyEvents[this.nextMelodyIndex].startBeat;
+  }
+
   updateConfig(config: SchedulerConfig): void {
+    const prevConfig = this.config;
+    const prevSafeBpm = getSafeBpm(prevConfig.bpm);
+    const nextSafeBpm = getSafeBpm(config.bpm);
+
+    if (this.running && prevSafeBpm !== nextSafeBpm) {
+      const now = this.synth.getCurrentTime();
+      if (now > this.anchorTime) {
+        const oldSecPerBeat = 60 / prevSafeBpm;
+        this.anchorBeat += (now - this.anchorTime) / oldSecPerBeat;
+        this.anchorTime = now;
+      }
+    }
+
     this.config = { ...config };
-    if (this.running && config.loop && this.sequenceEndTime !== null) {
-      this.sequenceEndTime = null;
-      this.nextStepIndex = 0;
+
+    if (!this.running) {
+      return;
+    }
+
+    if (config.loop) {
+      this.targetEndCycle = null;
+      this.sequenceEndBeat = null;
+    } else if (this.targetEndCycle === null && this.totalBeats > 0) {
+      if (this.nextStepIndex === 0 && this.nextStepCycle > 0) {
+        this.targetEndCycle = this.nextStepCycle - 1;
+        this.sequenceEndBeat = this.nextStepCycle * this.totalBeats;
+      } else {
+        this.targetEndCycle = this.nextStepCycle;
+      }
+    }
+
+    const melodyChanged =
+      prevConfig.melody !== config.melody ||
+      prevConfig.octave !== config.octave ||
+      normalizeTranspose(prevConfig.transpose ?? 0) !==
+        normalizeTranspose(config.transpose ?? 0);
+
+    if (melodyChanged && this.totalBeats > 0) {
+      const hadNoMelody = this.melodyEvents.length === 0;
+      this.rebuildMelodyEvents();
+
+      const now = this.synth.getCurrentTime();
+      const secPerBeat = 60 / nextSafeBpm;
+      const currentBeat = Math.max(0, this.timeToBeat(now, secPerBeat));
+      const activeCycle = Math.floor((currentBeat + 1e-9) / this.totalBeats);
+
+      if (hadNoMelody || this.nextMelodyCycle < activeCycle) {
+        this.nextMelodyCycle = activeCycle;
+        this.lastScheduledMelodyBeatInCycle = -1;
+      }
+
+      const cycleStartBeat = this.nextMelodyCycle * this.totalBeats;
+      const beatInCycle = currentBeat - cycleStartBeat;
+      const minStartBeat = Math.max(
+        this.lastScheduledMelodyBeatInCycle + 1e-9,
+        beatInCycle - PLAYHEAD_EPSILON
+      );
+
+      let idx = 0;
+      while (
+        idx < this.melodyEvents.length &&
+        this.melodyEvents[idx].startBeat < minStartBeat
+      ) {
+        idx += 1;
+      }
+
+      if (idx >= this.melodyEvents.length && this.melodyEvents.length > 0) {
+        this.nextMelodyCycle += 1;
+        this.nextMelodyIndex = 0;
+        this.lastScheduledMelodyBeatInCycle = -1;
+      } else {
+        this.nextMelodyIndex = idx;
+      }
     }
   }
 
@@ -61,18 +238,33 @@ export class ProgressionScheduler {
     this.stop(false);
     if (steps.length === 0) return;
 
-    this.runId += 1;
-    const startRun = this.runId;
     this.steps = [...steps];
     this.config = { ...config };
+    this.buildStepSpans(this.steps);
+    if (this.totalBeats <= 0) {
+      this.steps = [];
+      this.stepSpans = [];
+      return;
+    }
+
+    this.runId += 1;
+    const startRun = this.runId;
+    this.rebuildMelodyEvents();
     this.callbacks = callbacks;
     this.running = true;
+    this.anchorTime = this.synth.getCurrentTime() + START_LEAD_SEC;
+    this.anchorBeat = 0;
+    this.nextStepCycle = 0;
     this.nextStepIndex = 0;
-    this.sequenceEndTime = null;
+    this.nextMelodyCycle = 0;
+    this.nextMelodyIndex = 0;
+    this.lastScheduledMelodyBeatInCycle = -1;
+    this.targetEndCycle = this.config.loop ? null : 0;
+    this.sequenceEndBeat = null;
     this.activeVisualIndex = null;
+    this.lastReportedPlayheadBeat = null;
     this.visualQueue = [];
     this.scheduledHandles = [];
-    this.nextNoteTime = this.synth.getCurrentTime() + START_LEAD_SEC;
 
     this.tick();
     if (this.runId === startRun) {
@@ -91,7 +283,9 @@ export class ProgressionScheduler {
     const callbacks = this.callbacks;
     this.running = false;
     this.visualQueue = [];
-    this.sequenceEndTime = null;
+    this.targetEndCycle = null;
+    this.sequenceEndBeat = null;
+    this.lastReportedPlayheadBeat = null;
 
     for (const entry of this.scheduledHandles) {
       entry.handle.cancel();
@@ -107,6 +301,9 @@ export class ProgressionScheduler {
       const stopRun = this.runId;
       callbacks.onStepChange(null);
       if (this.runId === stopRun) {
+        callbacks.onPlayheadBeat?.(null);
+      }
+      if (this.runId === stopRun) {
         callbacks.onStop();
       }
     }
@@ -117,42 +314,98 @@ export class ProgressionScheduler {
 
     const currentRun = this.runId;
     const now = this.synth.getCurrentTime();
+    const safeBpm = getSafeBpm(this.config.bpm);
+    const secPerBeat = 60 / safeBpm;
     this.scheduledHandles = this.scheduledHandles.filter((entry) => entry.endTime > now);
 
-    if (this.sequenceEndTime === null && this.nextNoteTime < now - LOOKAHEAD_SEC) {
-      this.nextNoteTime = now + START_LEAD_SEC;
+    const nextPendingAbsBeat = Math.min(
+      this.hasPendingStep() ? this.getNextStepAbsBeat() : Number.POSITIVE_INFINITY,
+      this.hasPendingMelody() ? this.getNextMelodyAbsBeat() : Number.POSITIVE_INFINITY
+    );
+
+    if (
+      this.sequenceEndBeat === null &&
+      Number.isFinite(nextPendingAbsBeat) &&
+      this.beatToTime(nextPendingAbsBeat, secPerBeat) < now - LOOKAHEAD_SEC
+    ) {
+      this.anchorTime = now + START_LEAD_SEC;
+      this.anchorBeat = nextPendingAbsBeat;
       this.visualQueue = [];
     }
 
-    while (
-      this.sequenceEndTime === null &&
-      this.nextNoteTime <= now + LOOKAHEAD_SEC
-    ) {
-      const stepIndex = this.nextStepIndex;
-      const step = this.steps[stepIndex];
-      const safeBpm = Number.isFinite(this.config.bpm) ? Math.max(40, this.config.bpm) : 100;
-      const durationSec = (step.beats * 60) / safeBpm;
+    const lookaheadEndTime = now + LOOKAHEAD_SEC;
+    const transpose = normalizeTranspose(this.config.transpose ?? 0);
 
-      if (step.targets.length > 0) {
-        const pcs = getTargetsPitchClasses(step.targets);
-        const root = getTargetRootPc(step.targets[0]);
+    // 1. Schedule upcoming chord steps inside lookahead window
+    while (this.sequenceEndBeat === null && this.hasPendingStep()) {
+      const stepSpan = this.stepSpans[this.nextStepIndex];
+      const stepAbsBeat = this.getNextStepAbsBeat();
+      const stepStartTime = this.beatToTime(stepAbsBeat, secPerBeat);
+      if (stepStartTime > lookaheadEndTime) {
+        break;
+      }
+
+      const durationSec = stepSpan.durationBeats * secPerBeat;
+      if (!this.config.chordsMuted && stepSpan.step.targets.length > 0 && durationSec > 0) {
+        const pcs = getTargetsPitchClasses(stepSpan.step.targets, transpose);
+        const root = getTargetRootPc(stepSpan.step.targets[0], transpose);
         const midiNotes = voiceChord(pcs, root, this.config.octave);
-        const handle = this.synth.scheduleChord(midiNotes, this.nextNoteTime, durationSec);
+        const handle = this.synth.scheduleChord(midiNotes, stepStartTime, durationSec);
         this.scheduledHandles.push({
           handle,
-          endTime: this.nextNoteTime + durationSec + 0.25,
+          endTime: stepStartTime + durationSec + 0.25,
         });
       }
 
-      this.visualQueue.push({ index: stepIndex, time: this.nextNoteTime });
-      this.nextNoteTime += durationSec;
+      this.visualQueue.push({ index: stepSpan.stepIndex, time: stepStartTime });
 
-      if (this.nextStepIndex + 1 < this.steps.length) {
+      if (this.nextStepIndex + 1 < this.stepSpans.length) {
         this.nextStepIndex += 1;
-      } else if (this.config.loop) {
-        this.nextStepIndex = 0;
       } else {
-        this.sequenceEndTime = this.nextNoteTime;
+        this.nextStepIndex = 0;
+        this.nextStepCycle += 1;
+        if (this.targetEndCycle !== null && this.nextStepCycle > this.targetEndCycle) {
+          this.sequenceEndBeat = this.nextStepCycle * this.totalBeats;
+        }
+      }
+    }
+
+    // 2. Schedule upcoming melody notes inside the same lookahead window
+    while (this.hasPendingMelody()) {
+      const melEvent = this.melodyEvents[this.nextMelodyIndex];
+      const melAbsBeat = this.getNextMelodyAbsBeat();
+      if (this.sequenceEndBeat !== null && melAbsBeat >= this.sequenceEndBeat) {
+        break;
+      }
+      const melStartTime = this.beatToTime(melAbsBeat, secPerBeat);
+      if (melStartTime > lookaheadEndTime) {
+        break;
+      }
+
+      const durationSec = melEvent.durationBeats * secPerBeat;
+      if (!this.config.melodyMuted && durationSec > 0) {
+        const handle =
+          typeof this.synth.scheduleMelodyNote === 'function'
+            ? this.synth.scheduleMelodyNote(
+                melEvent.pitch,
+                melStartTime,
+                durationSec,
+                melEvent.velocity
+              )
+            : this.synth.scheduleChord([melEvent.pitch], melStartTime, durationSec);
+        this.scheduledHandles.push({
+          handle,
+          endTime: melStartTime + durationSec + 0.25,
+        });
+      }
+
+      this.lastScheduledMelodyBeatInCycle = melEvent.startBeat;
+      if (this.nextMelodyIndex + 1 < this.melodyEvents.length) {
+        this.nextMelodyIndex += 1;
+      } else {
+        this.nextMelodyIndex = 0;
+        this.nextMelodyCycle += 1;
+        this.lastScheduledMelodyBeatInCycle = -1;
       }
     }
 
@@ -166,8 +419,36 @@ export class ProgressionScheduler {
     }
 
     if (this.runId !== currentRun) return;
-    if (this.sequenceEndTime !== null && now >= this.sequenceEndTime) {
+
+    const sequenceEndTime =
+      this.sequenceEndBeat !== null ? this.beatToTime(this.sequenceEndBeat, secPerBeat) : null;
+    if (sequenceEndTime !== null && now >= sequenceEndTime) {
       this.stop(true);
+      return;
+    }
+
+    if (this.callbacks.onPlayheadBeat && this.totalBeats > 0) {
+      const elapsedBeats = now <= this.anchorTime ? 0 : (now - this.anchorTime) / secPerBeat;
+      const rawBeat = this.anchorBeat + elapsedBeats;
+      let playheadBeat: number;
+      if (this.config.loop) {
+        const mod = rawBeat % this.totalBeats;
+        playheadBeat =
+          Math.abs(mod) < PLAYHEAD_EPSILON || Math.abs(mod - this.totalBeats) < PLAYHEAD_EPSILON
+            ? 0
+            : mod;
+      } else {
+        playheadBeat = Math.min(this.totalBeats, Math.max(0, rawBeat));
+      }
+
+      if (
+        this.lastReportedPlayheadBeat === null ||
+        Math.abs(playheadBeat - this.lastReportedPlayheadBeat) > PLAYHEAD_EPSILON
+      ) {
+        this.lastReportedPlayheadBeat = playheadBeat;
+        this.callbacks.onPlayheadBeat(playheadBeat);
+        if (this.runId !== currentRun) return;
+      }
     }
   }
 }

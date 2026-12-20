@@ -524,13 +524,157 @@ describe('WebMidiOutputEngine', () => {
 
     engine.setPortId(null);
     engine.setChannel(7);
+    engine.setMelodyChannel(9);
     engine.setVelocity(42);
 
     expect(engine.getSnapshot()).toMatchObject({
       selectedPortId: 'p2',
       channel: 1,
+      melodyChannel: 2,
       velocity: 96,
     });
     expect(listener).not.toHaveBeenCalled();
+  });
+
+  it('defaults melodyChannel to 2, updates 1..16 or null via setMelodyChannel(), and flushes held notes before switching', async () => {
+    const iac = createMockOutput('p2', 'IAC Driver Bus 1');
+    const mock = createMockMidiAccess([iac]);
+    const engine = new WebMidiOutputEngine({
+      requestMIDIAccess: vi.fn().mockResolvedValue(mock.access),
+    });
+    await engine.connect();
+
+    expect(engine.getSnapshot().melodyChannel).toBe(2);
+
+    // Start chord on Ch 1 and melody note on Ch 2
+    engine.playNotes([60, 64], 800, 96);
+    engine.playMelodyNote(72, 600, 104);
+    expect(iac.sent).toEqual([
+      [0x90, 60, 96],
+      [0x90, 64, 96],
+      [0x91, 72, 104],
+    ]);
+
+    // Switching melodyChannel mid-note flushes held melody note on Ch 2 before switching
+    vi.advanceTimersByTime(150);
+    engine.setMelodyChannel(5);
+    expect(engine.getSnapshot().melodyChannel).toBe(5);
+    expect(iac.sent.slice(3)).toEqual([[0x81, 72, 0]]);
+
+    // Old melody release timer does not emit duplicate Note Off
+    vi.advanceTimersByTime(500);
+    expect(iac.sent.slice(4)).toEqual([]);
+
+    // Chord on Ch 1 releases cleanly at t=800ms
+    vi.advanceTimersByTime(200);
+    expect(iac.sent.slice(4)).toEqual([
+      [0x80, 60, 0],
+      [0x80, 64, 0],
+    ]);
+
+    // Clamps out-of-range channel numbers and accepts null ("Same as Chords")
+    engine.setMelodyChannel(0);
+    expect(engine.getSnapshot().melodyChannel).toBe(1);
+    engine.setMelodyChannel(25);
+    expect(engine.getSnapshot().melodyChannel).toBe(16);
+    engine.setMelodyChannel(Number.NaN);
+    expect(engine.getSnapshot().melodyChannel).toBe(16);
+    engine.setMelodyChannel(null);
+    expect(engine.getSnapshot().melodyChannel).toBeNull();
+  });
+
+  it('routes chords to Ch 1 and melody to Ch 2 with independent pitch refcounts, and shares refcounts when melodyChannel is null', async () => {
+    const iac = createMockOutput('p2', 'IAC Driver Bus 1');
+    const mock = createMockMidiAccess([iac]);
+    const engine = new WebMidiOutputEngine({
+      requestMIDIAccess: vi.fn().mockResolvedValue(mock.access),
+    });
+    await engine.connect();
+
+    // Chord on Ch 1 holds C4 (60), E4 (64), G4 (67)
+    engine.playNotes([60, 64, 67], 600, 96);
+    // Melody note on Ch 2 plays same pitch C4 (60) + scheduled E4 (64) via channelOverride=2
+    engine.playMelodyNote(60, 200, 100);
+    engine.scheduleNotes([64], 50, 150, 88, 2);
+
+    expect(iac.sent).toEqual([
+      [0x90, 60, 96],
+      [0x90, 64, 96],
+      [0x90, 67, 96],
+      [0x91, 60, 100],
+    ]);
+
+    vi.advanceTimersByTime(50);
+    expect(iac.sent.slice(4)).toEqual([[0x91, 64, 88]]);
+
+    // At 200ms both Ch 2 melody notes end -> [0x81, ...] only, Ch 1 chord stays active
+    vi.advanceTimersByTime(150);
+    expect(iac.sent.slice(5)).toEqual([
+      [0x81, 60, 0],
+      [0x81, 64, 0],
+    ]);
+
+    // At 600ms Ch 1 chord ends
+    vi.advanceTimersByTime(400);
+    expect(iac.sent.slice(7)).toEqual([
+      [0x80, 60, 0],
+      [0x80, 64, 0],
+      [0x80, 67, 0],
+    ]);
+
+    // Now set melodyChannel = null ("Same as Chords") -> shares refcounts cleanly on Ch 1
+    iac.sent.length = 0;
+    engine.setMelodyChannel(null);
+    engine.playNotes([60, 64], 600, 96);
+    engine.scheduleMelodyNote(60, 100, 200, 100);
+
+    expect(iac.sent).toEqual([
+      [0x90, 60, 96],
+      [0x90, 64, 96],
+    ]);
+
+    vi.advanceTimersByTime(100);
+    expect(iac.sent.slice(2)).toEqual([[0x90, 60, 100]]);
+
+    // At 300ms melody note releases, but chord still holds pitch 60 on Ch 1 -> NO Note Off yet
+    vi.advanceTimersByTime(200);
+    expect(iac.sent).toHaveLength(3);
+
+    // At 600ms chord releases both 60 and 64 on Ch 1
+    vi.advanceTimersByTime(300);
+    expect(iac.sent.slice(3)).toEqual([
+      [0x80, 60, 0],
+      [0x80, 64, 0],
+    ]);
+  });
+
+  it('panic() clears timers, releases all held channels, and sends CC 123 & CC 64 on both chord and distinct melody channels', async () => {
+    const iac = createMockOutput('p2', 'IAC Driver Bus 1');
+    const mock = createMockMidiAccess([iac]);
+    const engine = new WebMidiOutputEngine({
+      requestMIDIAccess: vi.fn().mockResolvedValue(mock.access),
+    });
+    await engine.connect();
+    engine.setChannel(1);
+    engine.setMelodyChannel(2);
+
+    engine.playNotes([60, 64], 1000, 96);
+    engine.playMelodyNote(72, 1000, 100);
+    engine.scheduleMelodyNote(74, 300, 400, 90);
+
+    engine.panic();
+
+    expect(iac.clear).toHaveBeenCalledTimes(1);
+    expect(iac.sent).toContainEqual([0x80, 60, 0]);
+    expect(iac.sent).toContainEqual([0x80, 64, 0]);
+    expect(iac.sent).toContainEqual([0x81, 72, 0]);
+    expect(iac.sent).toContainEqual([0xb0, 123, 0]);
+    expect(iac.sent).toContainEqual([0xb0, 64, 0]);
+    expect(iac.sent).toContainEqual([0xb1, 123, 0]);
+    expect(iac.sent).toContainEqual([0xb1, 64, 0]);
+
+    const countAfterPanic = iac.sent.length;
+    vi.advanceTimersByTime(2000);
+    expect(iac.sent).toHaveLength(countAfterPanic);
   });
 });

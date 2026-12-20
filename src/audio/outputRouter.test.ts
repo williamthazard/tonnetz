@@ -29,6 +29,13 @@ function createMockSineSynth(
     durationSec: number;
     cancel: ReturnType<typeof vi.fn>;
   }> = [];
+  const scheduledMelody: Array<{
+    midi: number;
+    startTime: number;
+    durationSec: number;
+    velocity?: number;
+    cancel: ReturnType<typeof vi.fn>;
+  }> = [];
 
   const synth: SynthEngine = {
     ensureReady: vi.fn().mockResolvedValue(ensureReadyResult),
@@ -58,6 +65,25 @@ function createMockSineSynth(
       });
       return { cancel };
     }),
+    playMelodyNote: vi.fn(() => {
+      if (throwWhenUnavailable && !available) {
+        throw new Error('WebAudio unavailable');
+      }
+    }),
+    scheduleMelodyNote: vi.fn((midi, startTime, durationSec, velocity): ScheduledHandle => {
+      if (throwWhenUnavailable && !available) {
+        throw new Error('WebAudio unavailable');
+      }
+      const cancel = vi.fn();
+      scheduledMelody.push({
+        midi,
+        startTime,
+        durationSec,
+        velocity,
+        cancel,
+      });
+      return { cancel };
+    }),
     stopAll: vi.fn(() => {
       if (throwWhenUnavailable && !available) {
         throw new Error('WebAudio unavailable');
@@ -68,6 +94,7 @@ function createMockSineSynth(
   return {
     synth,
     scheduled,
+    scheduledMelody,
     setTime: (t: number) => {
       currentTime = t;
     },
@@ -80,31 +107,42 @@ interface MockMidiEngineOptions {
   useSnapshotOnly?: boolean;
   connectionState?: 'unsupported' | 'disconnected' | 'connecting' | 'connected' | 'denied';
   selectedPortId?: string | null;
+  channel?: number;
+  melodyChannel?: number | null;
+  includeMelodyMethods?: boolean;
 }
 
 function createMockMidiEngine(options: MockMidiEngineOptions = {}) {
   const auditionHandles: Array<{ cancel: ReturnType<typeof vi.fn> }> = [];
   const scheduledHandles: Array<{ cancel: ReturnType<typeof vi.fn> }> = [];
+  const melodyAuditionHandles: Array<{ cancel: ReturnType<typeof vi.fn> }> = [];
+  const melodyScheduledHandles: Array<{ cancel: ReturnType<typeof vi.fn> }> = [];
   const supported = options.supported ?? true;
   const hasPort = options.hasSelectedPort ?? true;
   const selectedPortId =
     options.selectedPortId !== undefined ? options.selectedPortId : hasPort ? 'p1' : null;
   const connectionState =
     options.connectionState ?? (!supported ? 'unsupported' : hasPort ? 'connected' : 'disconnected');
+  const includeSnapshot = options.useSnapshotOnly || options.melodyChannel !== undefined || options.channel !== undefined;
 
   const engine: MidiOutputEngineLike = {
     isSupported: vi.fn(() => supported),
-    ...(options.useSnapshotOnly
+    ...(includeSnapshot
       ? {
           getSnapshot: vi.fn(() => ({
             supported,
             connectionState,
             selectedPortId,
+            ...(options.channel !== undefined ? { channel: options.channel } : {}),
+            ...(options.melodyChannel !== undefined ? { melodyChannel: options.melodyChannel } : {}),
           })),
         }
-      : {
+      : {}),
+    ...(!options.useSnapshotOnly
+      ? {
           hasSelectedPort: vi.fn(() => hasPort),
-        }),
+        }
+      : {}),
     playNotes: vi.fn(() => {
       const cancel = vi.fn();
       auditionHandles.push({ cancel });
@@ -115,10 +153,30 @@ function createMockMidiEngine(options: MockMidiEngineOptions = {}) {
       scheduledHandles.push({ cancel });
       return { cancel };
     }),
+    ...(options.includeMelodyMethods
+      ? {
+          playMelodyNote: vi.fn(() => {
+            const cancel = vi.fn();
+            melodyAuditionHandles.push({ cancel });
+            return { cancel };
+          }),
+          scheduleMelodyNote: vi.fn(() => {
+            const cancel = vi.fn();
+            melodyScheduledHandles.push({ cancel });
+            return { cancel };
+          }),
+        }
+      : {}),
     stopAll: vi.fn(),
   };
 
-  return { engine, auditionHandles, scheduledHandles };
+  return {
+    engine,
+    auditionHandles,
+    scheduledHandles,
+    melodyAuditionHandles,
+    melodyScheduledHandles,
+  };
 }
 
 describe('CompositeSynth', () => {
@@ -378,5 +436,106 @@ describe('CompositeSynth', () => {
 
     expect(await blockedRouter.ensureReady()).toBe(false);
     expect(blockedRouter.isAvailable()).toBe(true);
+  });
+
+  it('forwards playMelodyNote and scheduleMelodyNote transparently to sineSynth in sine mode without touching midiEngine', () => {
+    const sineMock = createMockSineSynth(4.25, true);
+    const midiMock = createMockMidiEngine({ melodyChannel: 2, includeMelodyMethods: true });
+    const router = new CompositeSynth(sineMock.synth, midiMock.engine);
+
+    router.playMelodyNote(72);
+    expect(sineMock.synth.playMelodyNote).toHaveBeenCalledWith(72);
+    expect((sineMock.synth.playMelodyNote as ReturnType<typeof vi.fn>).mock.calls[0]).toHaveLength(1);
+
+    router.playMelodyNote(74, 0.45, 96);
+    expect(sineMock.synth.playMelodyNote).toHaveBeenNthCalledWith(2, 74, 0.45, 96);
+
+    const handle = router.scheduleMelodyNote(72, 4.5, 0.5, 96);
+    expect(sineMock.synth.scheduleMelodyNote).toHaveBeenCalledWith(72, 4.5, 0.5, 96);
+    handle.cancel();
+    expect(sineMock.scheduledMelody[0].cancel).toHaveBeenCalledTimes(1);
+
+    expect(midiMock.engine.playNotes).not.toHaveBeenCalled();
+    expect(midiMock.engine.scheduleNotes).not.toHaveBeenCalled();
+    expect(midiMock.engine.playMelodyNote).not.toHaveBeenCalled();
+    expect(midiMock.engine.scheduleMelodyNote).not.toHaveBeenCalled();
+  });
+
+  it('routes melody notes exclusively to midiEngine on melodyChannel in midi mode and cancels cleanly', async () => {
+    // 1. Mock midiEngine with playNotes/scheduleNotes + getSnapshot({ melodyChannel: 2 })
+    const sineMock = createMockSineSynth(0, false);
+    const midiMock = createMockMidiEngine({ channel: 1, melodyChannel: 2 });
+    let nowMs = 12_500;
+    const router = new CompositeSynth(sineMock.synth, midiMock.engine, {
+      mode: 'midi',
+      getNowMs: () => nowMs,
+    });
+
+    expect(await router.ensureReady()).toBe(true);
+    expect(sineMock.synth.ensureReady).not.toHaveBeenCalled();
+
+    // Chord audition handle stays independent from melody audition handle
+    router.playAudition([60, 64, 67], 0.9);
+    router.playMelodyNote(72, 0.45, 96);
+    expect(sineMock.synth.playMelodyNote).not.toHaveBeenCalled();
+    expect(midiMock.auditionHandles[0].cancel).not.toHaveBeenCalled();
+    expect(midiMock.engine.playNotes).toHaveBeenNthCalledWith(2, [72], 450, 96, 2);
+
+    // Second melody audition cancels only prior melody handle, not chord handle
+    router.playMelodyNote(76, 0.3, 80);
+    expect(midiMock.auditionHandles[0].cancel).not.toHaveBeenCalled();
+    expect(midiMock.auditionHandles[1].cancel).toHaveBeenCalledTimes(1);
+    expect(midiMock.engine.playNotes).toHaveBeenNthCalledWith(3, [76], 300, 80, 2);
+
+    // Scheduled melody note resolves leadSec from getNowMs()
+    const handle = router.scheduleMelodyNote(72, 12.75, 0.5, 96);
+    expect(sineMock.synth.scheduleMelodyNote).not.toHaveBeenCalled();
+    expect(midiMock.engine.scheduleNotes).toHaveBeenCalledWith([72], 250, 500, 96, 2);
+    handle.cancel();
+    expect(midiMock.scheduledHandles[0].cancel).toHaveBeenCalledTimes(1);
+
+    // 2. When midiEngine exposes playMelodyNote/scheduleMelodyNote, router uses them cleanly too
+    const fullMidi = createMockMidiEngine({
+      channel: 1,
+      melodyChannel: 4,
+      includeMelodyMethods: true,
+    });
+    const fullRouter = new CompositeSynth(sineMock.synth, fullMidi.engine, {
+      mode: 'midi',
+      getNowMs: () => 20_000,
+    });
+    fullRouter.playMelodyNote(79, 0.5, 110);
+    expect(fullMidi.engine.playMelodyNote).toHaveBeenCalledWith(79, 500, 110);
+    const fullHandle = fullRouter.scheduleMelodyNote(79, 20.2, 0.4, 90);
+    expect(fullMidi.engine.scheduleMelodyNote).toHaveBeenCalledWith(79, 200, 400, 90);
+    fullHandle.cancel();
+    expect(fullMidi.melodyScheduledHandles[0].cancel).toHaveBeenCalledTimes(1);
+  });
+
+  it('bridges monotonic clock offset onto sineSynth.getCurrentTime() for melody in both mode and cancels both handles together', () => {
+    const sineMock = createMockSineSynth(12.5, true);
+    const midiMock = createMockMidiEngine({ channel: 1, melodyChannel: 2, includeMelodyMethods: true });
+    let nowMs = 50_000;
+    const router = new CompositeSynth(sineMock.synth, midiMock.engine, {
+      mode: 'both',
+      getNowMs: () => nowMs,
+    });
+
+    // lead = 50.25 - 50.0 = 0.25s => sine starts at 12.5 + 0.25 = 12.75
+    const handle = router.scheduleMelodyNote(72, 50.25, 0.5, 96);
+    expect(sineMock.synth.scheduleMelodyNote).toHaveBeenCalledWith(72, 12.75, 0.5, 96);
+    expect(midiMock.engine.scheduleMelodyNote).toHaveBeenCalledWith(72, 250, 500, 96);
+
+    handle.cancel();
+    expect(sineMock.scheduledMelody[0].cancel).toHaveBeenCalledTimes(1);
+    expect(midiMock.melodyScheduledHandles[0].cancel).toHaveBeenCalledTimes(1);
+    handle.cancel();
+    expect(sineMock.scheduledMelody[0].cancel).toHaveBeenCalledTimes(1);
+    expect(midiMock.melodyScheduledHandles[0].cancel).toHaveBeenCalledTimes(1);
+
+    // Audition melody hits both engines cleanly
+    router.playMelodyNote(74, 0.45, 88);
+    expect(sineMock.synth.playMelodyNote).toHaveBeenCalledWith(74, 0.45, 88);
+    expect(midiMock.engine.playMelodyNote).toHaveBeenCalledWith(74, 450, 88);
   });
 });

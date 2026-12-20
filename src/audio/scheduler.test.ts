@@ -1,11 +1,18 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { ProgressionScheduler } from './scheduler';
 import type { SynthEngine } from './synth';
-import type { ProgressionStep } from '../music/types';
+import type { MelodyNote, ProgressionStep } from '../music/types';
 
-function createFakeSynth() {
+function createFakeSynth(options: { includeMelodyMethods?: boolean } = {}) {
   let now = 0;
   const scheduled: Array<{ midiNotes: number[]; startTime: number; durationSec: number; cancelled: boolean }> = [];
+  const scheduledMelody: Array<{
+    midi: number;
+    startTime: number;
+    durationSec: number;
+    velocity?: number;
+    cancelled: boolean;
+  }> = [];
 
   const synth: SynthEngine = {
     ensureReady: vi.fn().mockResolvedValue(true),
@@ -22,12 +29,27 @@ function createFakeSynth() {
         },
       };
     }),
+    ...(options.includeMelodyMethods === false
+      ? {}
+      : {
+          playMelodyNote: vi.fn(),
+          scheduleMelodyNote: vi.fn((midi, startTime, durationSec, velocity) => {
+            const entry = { midi, startTime, durationSec, velocity, cancelled: false };
+            scheduledMelody.push(entry);
+            return {
+              cancel: () => {
+                entry.cancelled = true;
+              },
+            };
+          }),
+        }),
     stopAll: vi.fn(),
   };
 
   return {
     synth,
     scheduled,
+    scheduledMelody,
     setTime: (t: number) => {
       now = t;
     },
@@ -256,5 +278,178 @@ describe('ProgressionScheduler', () => {
 
     expect(fake.scheduled).toHaveLength(scheduledCountAtStop);
     expect(onStop).toHaveBeenCalledTimes(1);
+  });
+
+  it('schedules fractional steps ([0.75b, 1.25b]), transposed chords + melody, tied notes across boundaries, onPlayheadBeat, and loop wrap', () => {
+    const fake = createFakeSynth();
+    const scheduler = new ProgressionScheduler(fake.synth);
+    const stepChanges: Array<number | null> = [];
+    const playheadBeats: Array<number | null> = [];
+
+    const fractionalSteps: ProgressionStep[] = [
+      { id: 'f1', beats: 0.75, targets: [{ kind: 'triangle', u: 0, v: 0, quality: 'M' }] }, // C -> G when transpose=7
+      { id: 'f2', beats: 1.25, targets: [{ kind: 'triangle', u: 1, v: 0, quality: 'M' }] }, // G -> D when transpose=7
+    ];
+    const melody: MelodyNote[] = [
+      { id: 'm0', startBeat: 0, durationBeats: 0.25, midi: 72, velocity: 100 }, // G4 (67) in key of G
+      { id: 'm1', startBeat: 0.5, durationBeats: 0.5, midi: 72, velocity: 90 }, // Tied across 0.75b boundary!
+      { id: 'm2', startBeat: 1.5, durationBeats: 0.5, midi: 76, velocity: 84 }, // B4 (71) in key of G
+    ];
+
+    // 120 BPM => 0.5s per beat; total = 2.0b = 1.0s
+    scheduler.start(
+      fractionalSteps,
+      { bpm: 120, loop: true, octave: 0, transpose: 7, melody },
+      {
+        onStepChange: (i) => stepChanges.push(i),
+        onPlayheadBeat: (b) => playheadBeats.push(b),
+        onStop: vi.fn(),
+      }
+    );
+
+    // At t=0: step 0 transposed to G ([55, 59, 62]) and m0 at 0.02s
+    expect(fake.scheduled).toHaveLength(1);
+    expect(fake.scheduled[0].midiNotes).toEqual([55, 59, 62]);
+    expect(fake.scheduled[0].startTime).toBeCloseTo(0.02, 5);
+    expect(fake.scheduled[0].durationSec).toBeCloseTo(0.375, 5);
+    expect(fake.scheduledMelody).toHaveLength(1);
+    expect(fake.scheduledMelody[0]).toMatchObject({
+      midi: 67, // 72 + melodyTransposeShift(7) = 72 - 5 = 67
+      velocity: 100,
+    });
+    expect(fake.scheduledMelody[0].startTime).toBeCloseTo(0.02, 5);
+    expect(fake.scheduledMelody[0].durationSec).toBeCloseTo(0.125, 5);
+    expect(stepChanges).toEqual([0]);
+    expect(playheadBeats).toContain(0);
+
+    // At t=0.20 (lookahead=0.30): m1 at 0.5b (0.27s) schedules and spans past 0.75b (0.395s) to 1.0b (0.52s)
+    fake.setTime(0.2);
+    vi.advanceTimersByTime(30);
+    expect(fake.scheduledMelody).toHaveLength(2);
+    expect(fake.scheduledMelody[1].midi).toBe(67);
+    expect(fake.scheduledMelody[1].startTime).toBeCloseTo(0.27, 5);
+    expect(fake.scheduledMelody[1].durationSec).toBeCloseTo(0.25, 5);
+    expect(fake.scheduledMelody[1].velocity).toBe(90);
+    expect(playheadBeats[playheadBeats.length - 1]).toBeCloseTo(0.36, 4);
+
+    // At t=0.32 (lookahead=0.42): step 1 (D = [62, 66, 69]) schedules at 0.395s without cancelling m1
+    fake.setTime(0.32);
+    vi.advanceTimersByTime(30);
+    expect(fake.scheduled).toHaveLength(2);
+    expect(fake.scheduled[1].midiNotes).toEqual([62, 66, 69]);
+    expect(fake.scheduled[1].startTime).toBeCloseTo(0.395, 5);
+    expect(fake.scheduled[1].durationSec).toBeCloseTo(0.625, 5);
+    expect(fake.scheduledMelody[1].cancelled).toBe(false);
+
+    // Advance past step 1 onset (0.40s) -> visual step changes to 1
+    fake.setTime(0.4);
+    vi.advanceTimersByTime(30);
+    expect(stepChanges).toEqual([0, 1]);
+
+    // At t=0.70 (lookahead=0.80): m2 at 1.5b (0.77s) schedules
+    fake.setTime(0.7);
+    vi.advanceTimersByTime(30);
+    expect(fake.scheduledMelody).toHaveLength(3);
+    expect(fake.scheduledMelody[2].midi).toBe(71); // 76 - 5
+    expect(fake.scheduledMelody[2].startTime).toBeCloseTo(0.77, 5);
+    expect(fake.scheduledMelody[2].durationSec).toBeCloseTo(0.25, 5);
+    expect(fake.scheduledMelody[2].velocity).toBe(84);
+
+    // At t=0.96 (lookahead=1.06): loop wraps cleanly at 2.0b (1.02s) -> both chord 0 and m0 re-trigger
+    fake.setTime(0.96);
+    vi.advanceTimersByTime(30);
+    expect(fake.scheduled).toHaveLength(3);
+    expect(fake.scheduled[2].startTime).toBeCloseTo(1.02, 5);
+    expect(fake.scheduled[2].midiNotes).toEqual([55, 59, 62]);
+    expect(fake.scheduledMelody).toHaveLength(4);
+    expect(fake.scheduledMelody[3].startTime).toBeCloseTo(1.02, 5);
+    expect(fake.scheduledMelody[3].midi).toBe(67);
+
+    // Stop reports null on both callbacks
+    scheduler.stop();
+    expect(stepChanges[stepChanges.length - 1]).toBeNull();
+    expect(playheadBeats[playheadBeats.length - 1]).toBeNull();
+  });
+
+  it('honors chordsMuted and melodyMuted including live updateConfig toggles without bursting missed notes', () => {
+    const fake = createFakeSynth();
+    const scheduler = new ProgressionScheduler(fake.synth);
+    const stepChanges: Array<number | null> = [];
+    const playheadBeats: Array<number | null> = [];
+
+    const steps: ProgressionStep[] = [
+      { id: 's1', beats: 1, targets: [{ kind: 'triangle', u: 0, v: 0, quality: 'M' }] },
+      { id: 's2', beats: 1, targets: [{ kind: 'triangle', u: 1, v: 0, quality: 'M' }] },
+    ];
+    const melody: MelodyNote[] = [
+      { id: 'm0', startBeat: 0, durationBeats: 0.5, midi: 72 },
+      { id: 'm1', startBeat: 1, durationBeats: 0.5, midi: 74 },
+    ];
+
+    // 1. chordsMuted suppresses scheduleChord while visual cues, playhead, and melody continue
+    scheduler.start(
+      steps,
+      { bpm: 120, loop: false, octave: 0, melody, chordsMuted: true, melodyMuted: false },
+      {
+        onStepChange: (i) => stepChanges.push(i),
+        onPlayheadBeat: (b) => playheadBeats.push(b),
+        onStop: vi.fn(),
+      }
+    );
+    expect(fake.scheduled).toHaveLength(0);
+    expect(fake.scheduledMelody).toHaveLength(1);
+    expect(stepChanges).toEqual([0]);
+    expect(playheadBeats[0]).toBe(0);
+
+    fake.setTime(0.55);
+    vi.advanceTimersByTime(30);
+    expect(fake.scheduled).toHaveLength(0);
+    expect(fake.scheduledMelody).toHaveLength(2);
+    expect(stepChanges).toEqual([0, 1]);
+
+    scheduler.stop();
+
+    // 2. melodyMuted suppresses scheduleMelodyNote while chords play, and unmuting mid-cycle skips already-passed notes
+    const fake2 = createFakeSynth();
+    const scheduler2 = new ProgressionScheduler(fake2.synth);
+    scheduler2.start(
+      steps,
+      { bpm: 120, loop: false, octave: 0, melody, chordsMuted: false, melodyMuted: true },
+      { onStepChange: vi.fn(), onStop: vi.fn() }
+    );
+    expect(fake2.scheduled).toHaveLength(1);
+    expect(fake2.scheduledMelody).toHaveLength(0);
+
+    // Unmute melody at t=0.45 (m0 at beat 0 already passed; m1 at beat 1 [0.52s] is upcoming)
+    scheduler2.updateConfig({
+      bpm: 120,
+      loop: false,
+      octave: 0,
+      melody,
+      chordsMuted: false,
+      melodyMuted: false,
+    });
+    fake2.setTime(0.45);
+    vi.advanceTimersByTime(30);
+    expect(fake2.scheduled).toHaveLength(2);
+    expect(fake2.scheduledMelody).toHaveLength(1);
+    expect(fake2.scheduledMelody[0].midi).toBe(74);
+    expect(fake2.scheduledMelody[0].startTime).toBeCloseTo(0.52, 5);
+  });
+
+  it('remains compatible with SynthEngine stubs that omit optional scheduleMelodyNote', () => {
+    const fake = createFakeSynth({ includeMelodyMethods: false });
+    const scheduler = new ProgressionScheduler(fake.synth);
+    const melody: MelodyNote[] = [{ id: 'm0', startBeat: 0, durationBeats: 0.5, midi: 72 }];
+
+    scheduler.start(
+      TWO_STEPS,
+      { bpm: 120, loop: false, octave: 0, melody },
+      { onStepChange: vi.fn(), onStop: vi.fn() }
+    );
+
+    // Chord step 0 + fallback melody note via scheduleChord
+    expect(fake.scheduled).toHaveLength(2);
+    expect(fake.scheduled[1].midiNotes).toEqual([72]);
   });
 });

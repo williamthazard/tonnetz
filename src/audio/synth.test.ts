@@ -1,4 +1,5 @@
 import { describe, expect, it, vi } from 'vitest';
+import { midiToFreq } from '../music/tonnetz';
 import { SineSynth } from './synth';
 
 function createMockAudioContext() {
@@ -210,5 +211,100 @@ describe('SineSynth', () => {
     expect(await synth.ensureReady()).toBe(false);
     expect(synth.isAvailable()).toBe(false);
     expect(() => synth.playAudition([60])).not.toThrow();
+    expect(() => synth.playMelodyNote(72)).not.toThrow();
+  });
+
+  it('allocates a sine fundamental plus -14dB (0.2x) 2nd-harmonic overtone with bounded 8ms/90ms envelope for melody notes', async () => {
+    const mock = createMockAudioContext();
+    const synth = new SineSynth(() => mock.ctx as unknown as AudioContext);
+    await synth.ensureReady();
+
+    // Play melody note C5 (MIDI 72) for 0.45s at velocity 96
+    synth.playMelodyNote(72, 0.45, 96);
+    expect(mock.oscillators).toHaveLength(2);
+    expect(mock.oscillators[0].type).toBe('sine');
+    expect(mock.oscillators[1].type).toBe('sine');
+
+    const expectedFundamental = midiToFreq(72);
+    expect(mock.oscillators[0].frequency.setValueAtTime).toHaveBeenCalledWith(expectedFundamental, 1.0);
+    expect(mock.oscillators[1].frequency.setValueAtTime).toHaveBeenCalledWith(expectedFundamental * 2, 1.0);
+
+    // Master gain is gains[0]; fundamental gain is gains[1], overtone gain is gains[2]
+    const primaryGain = mock.gains[1].gain;
+    const overtoneGain = mock.gains[2].gain;
+    const primaryAttackCall = primaryGain.linearRampToValueAtTime.mock.calls[0];
+    const overtoneAttackCall = overtoneGain.linearRampToValueAtTime.mock.calls[0];
+    const primaryPeak = primaryAttackCall[0] as number;
+    const overtonePeak = overtoneAttackCall[0] as number;
+
+    expect(primaryPeak).toBeGreaterThan(0);
+    expect(overtonePeak).toBeCloseTo(primaryPeak * 0.2, 6);
+    // 8ms attack, 90ms release for 0.45s note starting at 1.0s
+    expect(primaryAttackCall[1]).toBeCloseTo(1.008, 6);
+    expect(primaryGain.setValueAtTime).toHaveBeenNthCalledWith(2, primaryPeak, expect.closeTo(1.36, 5));
+    expect(primaryGain.linearRampToValueAtTime).toHaveBeenNthCalledWith(2, 0.0001, expect.closeTo(1.45, 5));
+    expect(overtoneAttackCall[1]).toBeCloseTo(1.008, 6);
+    expect(overtoneGain.linearRampToValueAtTime).toHaveBeenNthCalledWith(2, 0.0001, expect.closeTo(1.45, 5));
+
+    // Short note (40ms) bounds envelope inside duration (does not stretch release to 130ms)
+    const shortGainStart = mock.gains.length;
+    const shortHandle = synth.scheduleMelodyNote(72, 2.0, 0.04, 96);
+    const shortPrimaryGain = mock.gains[shortGainStart].gain;
+    const shortReleaseCall = shortPrimaryGain.linearRampToValueAtTime.mock.calls[1];
+    expect(shortReleaseCall[1]).toBeCloseTo(2.04, 5);
+
+    // Cancelling scheduled handle stops and disconnects both oscillators cleanly
+    const shortOsc1 = mock.oscillators[2];
+    const shortOsc2 = mock.oscillators[3];
+    shortHandle.cancel();
+    expect(shortOsc1.stop).toHaveBeenLastCalledWith(1.0);
+    expect(shortOsc2.stop).toHaveBeenLastCalledWith(1.0);
+    expect(shortOsc1.disconnect).toHaveBeenCalledTimes(1);
+    expect(shortOsc2.disconnect).toHaveBeenCalledTimes(1);
+  });
+
+  it('fades only prior melody audition notes on playMelodyNote without cutting off chord audition voices, and cleans up all on stopAll()', async () => {
+    const mock = createMockAudioContext();
+    const synth = new SineSynth(() => mock.ctx as unknown as AudioContext);
+    await synth.ensureReady();
+
+    // Start chord audition [60, 64, 67] -> oscillators[0..2]
+    synth.playAudition([60, 64, 67], 0.9);
+    const chordOscs = mock.oscillators.slice(0, 3);
+    expect(chordOscs).toHaveLength(3);
+
+    // Trigger melody audition while chord is active -> chord oscillators are NOT stopped early
+    mock.ctx.currentTime = 1.1;
+    synth.playMelodyNote(72, 0.45, 96);
+    const firstMelodyOscs = mock.oscillators.slice(3, 5);
+    expect(firstMelodyOscs).toHaveLength(2);
+    for (const osc of chordOscs) {
+      expect(osc.stop).toHaveBeenCalledTimes(1);
+    }
+
+    // Trigger second melody audition -> fades prior melody voices ONLY, still preserves chord voices
+    mock.ctx.currentTime = 1.2;
+    synth.playMelodyNote(76, 0.45, 96);
+    const secondMelodyOscs = mock.oscillators.slice(5, 7);
+    expect(secondMelodyOscs).toHaveLength(2);
+    for (const osc of chordOscs) {
+      expect(osc.stop).toHaveBeenCalledTimes(1);
+    }
+    for (const osc of firstMelodyOscs) {
+      expect(osc.stop).toHaveBeenCalledTimes(2);
+      expect(osc.stop.mock.calls[1][0]).toBeCloseTo(1.25, 5);
+    }
+
+    // stopAll() stops both remaining chord voices and active melody voices
+    mock.ctx.currentTime = 1.3;
+    synth.stopAll();
+    for (const osc of chordOscs) {
+      expect(osc.stop).toHaveBeenCalledTimes(2);
+      expect(osc.stop.mock.calls[1][0]).toBeCloseTo(1.35, 5);
+    }
+    for (const osc of secondMelodyOscs) {
+      expect(osc.stop).toHaveBeenCalledTimes(2);
+      expect(osc.stop.mock.calls[1][0]).toBeCloseTo(1.35, 5);
+    }
   });
 });
