@@ -1,5 +1,17 @@
 import './es5Polyfills';
+import { getTotalBeats } from '../music/noteEvents';
+import type {
+  EntryMode,
+  M4lClipTarget,
+  M4lViewMode,
+  MelodyGridResolution,
+  MelodyStyle,
+} from '../music/types';
 import {
+  DEFAULT_M4L_LAYOUT,
+  DEFAULT_MELODY_ROLL_LOW_MIDI,
+  DEFAULT_MELODY_ROLL_ROWS,
+  computeM4lPaneLayout,
   computeViewportTransform,
   findHitRegion,
   hitTestLattice,
@@ -57,12 +69,31 @@ export interface TonnetzUiBridge {
   live_tempo(bpm: number): void;
   live_playing(playing: number | boolean): void;
   live_beat(beat: number): void;
+  live_tick16(tick16: number): void;
   beat_tick(beatsPerTick?: number): void;
+  tick16_step(ticks?: number): void;
+  local_tick16(ticks?: number): void;
+  msg_int(value: number): void;
+  msg_float(value: number): void;
   cmd_play(value?: number | boolean): void;
   cmd_loop(value?: number | boolean): void;
   cmd_sync(value?: number | boolean): void;
   cmd_octave(tabIndex: number): void;
   cmd_velocity(velocity: number): void;
+  cmd_transpose(transpose: number): void;
+  cmd_view_mode(viewMode: M4lViewMode | number): void;
+  cmd_entry_mode(entryMode: EntryMode | number): void;
+  cmd_clip_target(target: M4lClipTarget | number): void;
+  cmd_mute_chords(muted?: number | boolean): void;
+  cmd_mute_melody(muted?: number | boolean): void;
+  cmd_melody_style(style: MelodyStyle | number): void;
+  cmd_melody_grid(grid: MelodyGridResolution | number): void;
+  cmd_melody_octave(octave: number): void;
+  cmd_generate_melody(style?: MelodyStyle): void;
+  cmd_clear_melody(): void;
+  cmd_insert_melody_rest(beats?: number): void;
+  cmd_undo(): void;
+  cmd_redo(): void;
   cmd_create_clip(): void;
   cmd_panic(): void;
   cmd_add(): void;
@@ -82,6 +113,11 @@ export interface TonnetzUiBridge {
   getController(): M4lController;
 }
 
+const VIEW_MODES: readonly M4lViewMode[] = ['lattice', 'split', 'melody'];
+const ENTRY_MODES: readonly EntryMode[] = ['chords', 'melody'];
+const CLIP_TARGETS: readonly M4lClipTarget[] = ['all', 'chords', 'melody'];
+const MELODY_STYLES: readonly MelodyStyle[] = ['lyrical', 'arpeggio', 'syncopated', 'counterline'];
+
 function getGlobalScope(): Record<string, unknown> {
   if (typeof globalThis !== 'undefined') {
     return globalThis as unknown as Record<string, unknown>;
@@ -95,7 +131,7 @@ function computeMetroMs(bpm: number): number {
     typeof bpm === 'number' && isFinite(bpm)
       ? Math.max(40, Math.min(200, bpm))
       : 100;
-  return Math.round(60000 / safeBpm);
+  return Math.round(60000 / safeBpm / 4);
 }
 
 function coerceMaxBoolean(value: unknown): boolean {
@@ -104,6 +140,72 @@ function coerceMaxBoolean(value: unknown): boolean {
   }
   const n = Number(value);
   return isFinite(n) && n !== 0;
+}
+
+function coerceViewMode(value: unknown): M4lViewMode | null {
+  if (value === 'lattice' || value === 'split' || value === 'melody') {
+    return value;
+  }
+  if (typeof value === 'number' && isFinite(value)) {
+    const idx = Math.round(value);
+    if (idx >= 0 && idx < VIEW_MODES.length) {
+      return VIEW_MODES[idx];
+    }
+  }
+  return null;
+}
+
+function coerceEntryMode(value: unknown): EntryMode | null {
+  if (value === 'chords' || value === 'melody') {
+    return value;
+  }
+  if (typeof value === 'number' && isFinite(value)) {
+    const idx = Math.round(value);
+    if (idx >= 0 && idx < ENTRY_MODES.length) {
+      return ENTRY_MODES[idx];
+    }
+  }
+  return null;
+}
+
+function coerceClipTarget(value: unknown): M4lClipTarget | null {
+  if (value === 'all' || value === 'chords' || value === 'melody') {
+    return value;
+  }
+  if (typeof value === 'number' && isFinite(value)) {
+    const idx = Math.round(value);
+    if (idx >= 0 && idx < CLIP_TARGETS.length) {
+      return CLIP_TARGETS[idx];
+    }
+  }
+  return null;
+}
+
+function coerceMelodyStyle(value: unknown): MelodyStyle | null {
+  if (
+    value === 'lyrical' ||
+    value === 'arpeggio' ||
+    value === 'syncopated' ||
+    value === 'counterline'
+  ) {
+    return value;
+  }
+  if (typeof value === 'number' && isFinite(value)) {
+    const idx = Math.round(value);
+    if (idx >= 0 && idx < MELODY_STYLES.length) {
+      return MELODY_STYLES[idx];
+    }
+  }
+  return null;
+}
+
+function clipTargetToTabIndex(clipTarget: M4lClipTarget): number {
+  for (let i = 0; i < CLIP_TARGETS.length; i++) {
+    if (CLIP_TARGETS[i] === clipTarget) {
+      return i;
+    }
+  }
+  return 0;
 }
 
 function hasEffectType(effects: readonly M4lEffect[], targetType: M4lEffect['type']): boolean {
@@ -116,8 +218,8 @@ function hasEffectType(effects: readonly M4lEffect[], targetType: M4lEffect['typ
 }
 
 /**
- * Creates a Max for Live `jsui` bridge wrapping `M4lController`, lattice hit-testing,
- * `mgraphics` rendering, audition release task scheduling, and Max route output messages.
+ * Creates a Max for Live `jsui` bridge wrapping `M4lController`, lattice + Melody Roll
+ * hit-testing, `mgraphics` rendering, audition release task scheduling, and Max route v2 outputs.
  */
 export function createTonnetzUiBridge(host: TonnetzUiHost = {}): TonnetzUiBridge {
   const controller = new M4lController();
@@ -262,6 +364,10 @@ export function createTonnetzUiBridge(host: TonnetzUiHost = {}): TonnetzUiBridge
     emit(['oct_out', 'set', state.progression.octave + 1]);
     emit(['vel_out', 'set', state.velocity]);
     emit(['chord_out', 'set', state.activeChord.label]);
+    emit(['transpose_out', 'set', state.transpose]);
+    emit(['clip_target_out', 'set', clipTargetToTabIndex(state.clipTarget)]);
+    emit(['mute_chords_out', 'set', state.chordsMuted ? 1 : 0]);
+    emit(['mute_melody_out', 'set', state.melodyMuted ? 1 : 0]);
     if (includeMetroMs) {
       emit(['metro_ms', computeMetroMs(state.progression.bpm)]);
     }
@@ -385,9 +491,32 @@ export function createTonnetzUiBridge(host: TonnetzUiHost = {}): TonnetzUiBridge
       return;
     }
 
-    const prevLen = controller.getState().progression.steps.length;
-    const transform = computeViewportTransform(controller.getLattice(), w, h);
-    const effects = controller.handleCanvasClick(x, y, transform, regions, isDoubleClick);
+    const stateBeforeClick = controller.getState();
+    const prevLen = stateBeforeClick.progression.steps.length;
+    const totalBeatsBefore = getTotalBeats(stateBeforeClick.progression.steps);
+    const baseLowMidi = DEFAULT_MELODY_ROLL_LOW_MIDI + stateBeforeClick.melodyOctave * 12;
+    const lattice = controller.getLattice();
+    const paneLayout = computeM4lPaneLayout(
+      lattice,
+      w,
+      h,
+      stateBeforeClick.viewMode,
+      totalBeatsBefore > 0 ? totalBeatsBefore : 8,
+      stateBeforeClick.melodyGrid,
+      baseLowMidi,
+      DEFAULT_MELODY_ROLL_ROWS,
+      DEFAULT_M4L_LAYOUT
+    );
+    const transform = paneLayout.latticeTransform || computeViewportTransform(lattice, w, h);
+
+    const effects = controller.handleCanvasClick(
+      x,
+      y,
+      transform,
+      regions,
+      isDoubleClick,
+      paneLayout.melodyGrid
+    );
     const nextLen = controller.getState().progression.steps.length;
     const maxVisible = getStepStripMaxVisible(w);
 
@@ -512,9 +641,31 @@ export function createTonnetzUiBridge(host: TonnetzUiHost = {}): TonnetzUiBridge
       applyEffects(controller.onLiveBeat(Number(beat)));
     },
 
+    live_tick16(tick16: number): void {
+      applyEffects(controller.onLiveTick16(Number(tick16)));
+    },
+
     beat_tick(beatsPerTick?: number): void {
       const step = beatsPerTick !== undefined ? Number(beatsPerTick) : 1;
       applyEffects(controller.onLocalBeatTick(step));
+    },
+
+    tick16_step(ticks?: number): void {
+      const stepTicks = ticks !== undefined ? Number(ticks) : 1;
+      applyEffects(controller.onLocalTick16(stepTicks));
+    },
+
+    local_tick16(ticks?: number): void {
+      const stepTicks = ticks !== undefined ? Number(ticks) : 1;
+      applyEffects(controller.onLocalTick16(stepTicks));
+    },
+
+    msg_int(value: number): void {
+      applyEffects(controller.onLiveBeat(Number(value)));
+    },
+
+    msg_float(value: number): void {
+      applyEffects(controller.onLiveBeat(Number(value)));
     },
 
     cmd_play(value?: number | boolean): void {
@@ -565,6 +716,98 @@ export function createTonnetzUiBridge(host: TonnetzUiHost = {}): TonnetzUiBridge
 
     cmd_velocity(velocity: number): void {
       applyEffects(controller.setVelocity(Number(velocity)));
+    },
+
+    cmd_transpose(transpose: number): void {
+      const idx = Number(transpose);
+      if (!isFinite(idx)) {
+        return;
+      }
+      applyEffects(controller.setTranspose(Math.round(idx)));
+    },
+
+    cmd_view_mode(viewMode: M4lViewMode | number): void {
+      const resolved = coerceViewMode(viewMode);
+      if (resolved) {
+        applyEffects(controller.setViewMode(resolved));
+      }
+    },
+
+    cmd_entry_mode(entryMode: EntryMode | number): void {
+      const resolved = coerceEntryMode(entryMode);
+      if (resolved) {
+        applyEffects(controller.setEntryMode(resolved));
+      }
+    },
+
+    cmd_clip_target(target: M4lClipTarget | number): void {
+      const resolved = coerceClipTarget(target);
+      if (resolved) {
+        applyEffects(controller.setClipTarget(resolved));
+      }
+    },
+
+    cmd_mute_chords(muted?: number | boolean): void {
+      if (muted === undefined) {
+        applyEffects(controller.toggleChordsMuted());
+        return;
+      }
+      applyEffects(controller.setChordsMuted(coerceMaxBoolean(muted)));
+    },
+
+    cmd_mute_melody(muted?: number | boolean): void {
+      if (muted === undefined) {
+        applyEffects(controller.toggleMelodyMuted());
+        return;
+      }
+      applyEffects(controller.setMelodyMuted(coerceMaxBoolean(muted)));
+    },
+
+    cmd_melody_style(style: MelodyStyle | number): void {
+      const resolved = coerceMelodyStyle(style);
+      if (resolved) {
+        applyEffects(controller.setMelodyStyle(resolved));
+      }
+    },
+
+    cmd_melody_grid(grid: MelodyGridResolution | number): void {
+      const n = Number(grid);
+      if (n === 1 || n === 0.5 || n === 0.25) {
+        applyEffects(controller.setMelodyGrid(n));
+      }
+    },
+
+    cmd_melody_octave(octave: number): void {
+      const n = Number(octave);
+      if (isFinite(n)) {
+        applyEffects(controller.setMelodyOctave(Math.round(n)));
+      }
+    },
+
+    cmd_generate_melody(style?: MelodyStyle): void {
+      const resolved = style !== undefined ? coerceMelodyStyle(style) : null;
+      applyEffects(controller.generateMelody(resolved || undefined));
+    },
+
+    cmd_clear_melody(): void {
+      applyEffects(controller.clearMelody());
+    },
+
+    cmd_insert_melody_rest(beats?: number): void {
+      const safeBeats = beats !== undefined ? Number(beats) : undefined;
+      applyEffects(
+        controller.insertMelodyRest(
+          safeBeats !== undefined && isFinite(safeBeats) ? safeBeats : undefined
+        )
+      );
+    },
+
+    cmd_undo(): void {
+      applyEffects(controller.undo());
+    },
+
+    cmd_redo(): void {
+      applyEffects(controller.redo());
     },
 
     cmd_create_clip(): void {
@@ -718,6 +961,7 @@ globalScope.__TonnetzM4lUi = {
   hitTestLattice,
   findHitRegion,
   computeViewportTransform,
+  computeM4lPaneLayout,
   renderM4lLattice,
   computeM4lLayoutRegions,
 };

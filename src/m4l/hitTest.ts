@@ -661,11 +661,14 @@ export function hitTestMelodyCell(
   const stepTicks = Math.max(1, beatToTick16(grid.gridResolution));
   const rx = (screenX - grid.gridX) / grid.gridWidth;
   const rawTick = rx * totalTicks;
-  const colIndex = Math.floor(rawTick / stepTicks);
+  const colIndex = Math.floor(rawTick / stepTicks + 1e-9);
   const tick16 = Math.min(totalTicks - 1, Math.max(0, colIndex * stepTicks));
 
   const ry = (screenY - grid.gridY) / grid.gridHeight;
-  const rowIndex = Math.min(grid.rowCount - 1, Math.max(0, Math.floor(ry * grid.rowCount)));
+  const rowIndex = Math.min(
+    grid.rowCount - 1,
+    Math.max(0, Math.floor(ry * grid.rowCount + 1e-9))
+  );
   const midi = melodyRollRowPitch(rowIndex, grid.baseLowMidi, grid.rowCount);
   if (midi === null) {
     return null;

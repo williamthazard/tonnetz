@@ -368,4 +368,28 @@ describe('M4L hitTest', () => {
       midi: 72,
     });
   });
+
+  it('handles exact floating-point boundary clicks on melodyNoteToRect top-left coordinates', () => {
+    const grid = {
+      gridX: 44,
+      gridY: 100,
+      gridWidth: 700,
+      gridHeight: 140,
+      totalBeats: 3,
+      gridResolution: 0.5 as const,
+      baseLowMidi: 60,
+      rowCount: 24,
+    };
+    const targetMidi = melodyRollRowPitch(7, 60, 24)!;
+    const rect = melodyNoteToRect(1, 0.5, targetMidi, grid)!;
+    expect(rect).not.toBeNull();
+
+    const hit = hitTestMelodyCell(rect.x, rect.y, grid);
+    expect(hit).toEqual({
+      tick16: 4,
+      startBeat: 1,
+      rowIndex: 7,
+      midi: targetMidi,
+    });
+  });
 });
