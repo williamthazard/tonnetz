@@ -1,7 +1,22 @@
-import { clampMidiVelocity } from '../music/noteEvents';
-import { buildTonnetzLattice, isValidTarget } from '../music/tonnetz';
+import { sanitizeMelodyNotes } from '../music/melody';
+import {
+  beatToTick16,
+  clampMidiVelocity,
+  getTotalBeats,
+  isValidStepBeats,
+  sanitizeStepBeats,
+  tick16ToBeat,
+} from '../music/noteEvents';
+import {
+  buildTonnetzLattice,
+  clampMidiPitch,
+  isValidTarget,
+  normalizeTranspose,
+} from '../music/tonnetz';
 import type {
   BeatCount,
+  M4lClipTarget,
+  MelodyNote,
   OctaveOffset,
   Progression,
   ProgressionStep,
@@ -11,11 +26,14 @@ import type {
 } from '../music/types';
 
 export interface M4lPersistedState {
-  version: 1;
+  version: 1 | 2;
   progression: Progression;
   velocity: number;
   loop: boolean;
   transportSync: boolean;
+  clipTarget?: M4lClipTarget;
+  chordsMuted?: boolean;
+  melodyMuted?: boolean;
 }
 
 export interface DecodeM4lStateResult {
@@ -25,7 +43,8 @@ export interface DecodeM4lStateResult {
 
 export const MAX_M4L_STATE_LENGTH = 30000;
 
-type CompactOrderedTarget = ['t', number, number, TriadQuality] | ['n', number, number];
+export type CompactOrderedTarget = ['t', number, number, TriadQuality] | ['n', number, number];
+export type CompactMelodyTuple = [number, number, number] | [number, number, number, number];
 
 interface CompactOrderedStep {
   i?: string;
@@ -33,17 +52,22 @@ interface CompactOrderedStep {
   t: CompactOrderedTarget[];
 }
 
-interface M4lPayloadV1 {
-  v: 1;
+interface M4lPayloadV2 {
+  v: 2;
   id: string;
   n: string;
   b: number;
   o: OctaveOffset;
+  k?: number;
   p?: boolean;
   s: CompactOrderedStep[];
+  m?: CompactMelodyTuple[];
   vel: number;
   lp: boolean;
   ts: boolean;
+  ct?: M4lClipTarget;
+  cm?: boolean;
+  mm?: boolean;
 }
 
 const DEFAULT_LATTICE = buildTonnetzLattice();
@@ -57,28 +81,36 @@ for (let i = 0; i < BASE64URL_ALPHABET.length; i++) {
   BASE64URL_DECODE_TABLE[BASE64URL_ALPHABET.charCodeAt(i)] = i;
 }
 
-function isFiniteInteger(value: unknown): value is number {
+export function isFiniteInteger(value: unknown): value is number {
   return typeof value === 'number' && isFinite(value) && Math.floor(value) === value;
 }
 
-function isPlainRecord(value: unknown): value is Record<string, unknown> {
+export function isPlainRecord(value: unknown): value is Record<string, unknown> {
   return typeof value === 'object' && value !== null && !Array.isArray(value);
 }
 
-function isValidBeatCount(value: unknown): value is BeatCount {
+export function isValidV1BeatCount(value: unknown): value is BeatCount {
   return value === 1 || value === 2 || value === 4;
 }
 
-function isValidOctave(value: unknown): value is OctaveOffset {
+export function isValidOctave(value: unknown): value is OctaveOffset {
   return value === -1 || value === 0 || value === 1;
 }
 
-function isValidBpm(value: unknown): value is number {
+export function isValidBpm(value: unknown): value is number {
   return typeof value === 'number' && isFinite(value) && value >= 40 && value <= 200;
 }
 
-function isValidVelocity(value: unknown): value is number {
+export function isValidVelocity(value: unknown): value is number {
   return isFiniteInteger(value) && value >= 1 && value <= 127;
+}
+
+export function isValidTranspose(value: unknown): value is number {
+  return isFiniteInteger(value) && value >= 0 && value <= 11;
+}
+
+function isValidClipTarget(value: unknown): value is M4lClipTarget {
+  return value === 'all' || value === 'chords' || value === 'melody';
 }
 
 /** Pure-JS UTF-8 encoder (safe for SpiderMonkey ES5 without TextEncoder). */
@@ -259,84 +291,22 @@ export function fromBase64UrlBytes(encoded: string): Uint8Array {
   return new Uint8Array(bytes);
 }
 
-/** Encodes M4L device state into a pattr-safe Base64URL blob preserving step target order. */
-export function encodeM4lState(
-  state: M4lPersistedState,
-  maxLength: number = MAX_M4L_STATE_LENGTH
-): string {
-  if (!state || state.version !== 1 || !state.progression) {
-    throw new Error('Unsupported M4L state version.');
-  }
-  if (typeof maxLength !== 'number' || !isFinite(maxLength) || maxLength < 1) {
-    throw new Error('Invalid maxLength limit.');
-  }
-
-  const progression = state.progression;
-  const safeId =
-    typeof progression.id === 'string' && progression.id.trim().length > 0
-      ? progression.id.trim().slice(0, 80)
-      : 'm4l-progression';
-  const safeName =
-    typeof progression.name === 'string' && progression.name.trim().length > 0
-      ? progression.name.trim().slice(0, 80)
-      : 'Untitled Progression';
-  const safeBpm = isValidBpm(progression.bpm)
-    ? Math.round(progression.bpm)
-    : typeof progression.bpm === 'number' && isFinite(progression.bpm)
-      ? Math.max(40, Math.min(200, Math.round(progression.bpm)))
-      : 100;
-  const safeOctave: OctaveOffset = isValidOctave(progression.octave) ? progression.octave : 0;
-
-  const compactSteps: CompactOrderedStep[] = [];
-  for (let i = 0; i < progression.steps.length; i++) {
-    const step = progression.steps[i];
-    const compactTargets: CompactOrderedTarget[] = [];
-    for (let j = 0; j < step.targets.length; j++) {
-      const target = step.targets[j];
-      if (target.kind === 'node') {
-        compactTargets.push(['n', target.u, target.v]);
-      } else {
-        compactTargets.push(['t', target.u, target.v, target.quality]);
-      }
+/** Serializes SelectionTarget[] into order-preserving compact wire tuples. */
+export function encodeOrderedTargets(targets: readonly SelectionTarget[]): CompactOrderedTarget[] {
+  const compactTargets: CompactOrderedTarget[] = [];
+  for (let i = 0; i < targets.length; i++) {
+    const target = targets[i];
+    if (target.kind === 'node') {
+      compactTargets.push(['n', target.u, target.v]);
+    } else {
+      compactTargets.push(['t', target.u, target.v, target.quality]);
     }
-    compactSteps.push({
-      i: typeof step.id === 'string' && step.id.trim().length > 0 ? step.id : safeId + '-s' + i,
-      d: isValidBeatCount(step.beats) ? step.beats : 2,
-      t: compactTargets,
-    });
   }
-
-  const payload: M4lPayloadV1 = {
-    v: 1,
-    id: safeId,
-    n: safeName,
-    b: safeBpm,
-    o: safeOctave,
-    s: compactSteps,
-    vel: clampMidiVelocity(state.velocity),
-    lp: Boolean(state.loop),
-    ts: Boolean(state.transportSync),
-  };
-
-  if (typeof progression.isPreset === 'boolean') {
-    payload.p = progression.isPreset;
-  }
-
-  const encoded = toBase64UrlBytes(encodeUtf8(JSON.stringify(payload)));
-  if (encoded.length > maxLength) {
-    throw new Error(
-      'Encoded M4L state length (' +
-        encoded.length +
-        ') exceeds maxLength limit (' +
-        maxLength +
-        ').'
-    );
-  }
-
-  return encoded;
+  return compactTargets;
 }
 
-function decodeOrderedTarget(
+/** Decodes a single compact wire target tuple against a lattice in canonical `(u, v)` coordinates. */
+export function decodeOrderedTarget(
   rawTarget: unknown,
   lattice: TonnetzLattice
 ): SelectionTarget | null {
@@ -373,7 +343,181 @@ function decodeOrderedTarget(
   return null;
 }
 
-/** Decodes and validates a pattr-safe Base64URL M4L state blob without throwing. */
+/** Encodes melody notes into compact `[startTick16, durTick16, midi, vel?]` wire tuples. */
+export function encodeCompactMelody(
+  melody: readonly MelodyNote[] | undefined,
+  totalBeats: number
+): CompactMelodyTuple[] {
+  const safeMelody = sanitizeMelodyNotes(melody ? melody : [], totalBeats);
+  const compact: CompactMelodyTuple[] = [];
+  for (let i = 0; i < safeMelody.length; i++) {
+    const note = safeMelody[i];
+    const startTick = beatToTick16(note.startBeat);
+    const durTick = beatToTick16(note.durationBeats);
+    const midi = clampMidiPitch(note.midi);
+    if (typeof note.velocity === 'number' && isFinite(note.velocity)) {
+      compact.push([startTick, durTick, midi, clampMidiVelocity(note.velocity)]);
+    } else {
+      compact.push([startTick, durTick, midi]);
+    }
+  }
+  return compact;
+}
+
+/** Strictly decodes and validates compact `[startTick16, durTick16, midi, vel?]` tuples without throwing. */
+export function decodeCompactMelody(
+  rawMelody: unknown,
+  totalBeats: number
+): { melody: MelodyNote[] | null; error: string | null } {
+  if (rawMelody === undefined) {
+    return { melody: [], error: null };
+  }
+  if (!Array.isArray(rawMelody)) {
+    return { melody: null, error: 'Serialized melody must be an array.' };
+  }
+
+  const rawNotes: MelodyNote[] = [];
+  for (let i = 0; i < rawMelody.length; i++) {
+    const item = rawMelody[i];
+    if (!Array.isArray(item) || (item.length !== 3 && item.length !== 4)) {
+      return { melody: null, error: 'Melody note tuple must have 3 or 4 elements.' };
+    }
+    const startTick = item[0];
+    const durTick = item[1];
+    const midi = item[2];
+    if (!isFiniteInteger(startTick) || startTick < 0) {
+      return { melody: null, error: 'Melody note start tick must be a non-negative integer.' };
+    }
+    if (!isFiniteInteger(durTick) || durTick < 1) {
+      return { melody: null, error: 'Melody note duration tick must be a positive integer.' };
+    }
+    if (!isFiniteInteger(midi) || midi < 0 || midi > 127) {
+      return { melody: null, error: 'Melody note pitch must be an integer in 0..127.' };
+    }
+
+    const note: MelodyNote = {
+      id: '',
+      startBeat: tick16ToBeat(startTick),
+      durationBeats: tick16ToBeat(durTick),
+      midi,
+    };
+
+    if (item.length === 4) {
+      const vel = item[3];
+      if (!isValidVelocity(vel)) {
+        return { melody: null, error: 'Melody note velocity must be an integer in 1..127.' };
+      }
+      note.velocity = vel;
+    }
+
+    rawNotes.push(note);
+  }
+
+  return {
+    melody: sanitizeMelodyNotes(rawNotes, totalBeats),
+    error: null,
+  };
+}
+
+/** Encodes M4L device state into a pattr-safe v2 Base64URL blob preserving step target order and melody. */
+export function encodeM4lState(
+  state: M4lPersistedState,
+  maxLength: number = MAX_M4L_STATE_LENGTH
+): string {
+  if (!state || (state.version !== 1 && state.version !== 2) || !state.progression) {
+    throw new Error('Unsupported M4L state version.');
+  }
+  if (typeof maxLength !== 'number' || !isFinite(maxLength) || maxLength < 1) {
+    throw new Error('Invalid maxLength limit.');
+  }
+
+  const progression = state.progression;
+  const safeId =
+    typeof progression.id === 'string' && progression.id.trim().length > 0
+      ? progression.id.trim().slice(0, 80)
+      : 'm4l-progression';
+  const safeName =
+    typeof progression.name === 'string' && progression.name.trim().length > 0
+      ? progression.name.trim().slice(0, 80)
+      : 'Untitled Progression';
+  const safeBpm = isValidBpm(progression.bpm)
+    ? Math.round(progression.bpm)
+    : typeof progression.bpm === 'number' && isFinite(progression.bpm)
+      ? Math.max(40, Math.min(200, Math.round(progression.bpm)))
+      : 100;
+  const safeOctave: OctaveOffset = isValidOctave(progression.octave) ? progression.octave : 0;
+  const safeTranspose = normalizeTranspose(
+    typeof progression.transpose === 'number' ? progression.transpose : 0
+  );
+
+  const compactSteps: CompactOrderedStep[] = [];
+  let encodedTotalTicks = 0;
+  for (let i = 0; i < progression.steps.length; i++) {
+    const step = progression.steps[i];
+    const safeBeats = isValidStepBeats(step.beats)
+      ? tick16ToBeat(beatToTick16(step.beats))
+      : sanitizeStepBeats(step.beats);
+    encodedTotalTicks += beatToTick16(safeBeats);
+    compactSteps.push({
+      i: typeof step.id === 'string' && step.id.trim().length > 0 ? step.id : safeId + '-s' + i,
+      d: safeBeats,
+      t: encodeOrderedTargets(step.targets),
+    });
+  }
+
+  const compactMelody = encodeCompactMelody(progression.melody, tick16ToBeat(encodedTotalTicks));
+  const safeClipTarget: M4lClipTarget = isValidClipTarget(state.clipTarget)
+    ? state.clipTarget
+    : 'all';
+  const chordsMuted = Boolean(state.chordsMuted);
+  const melodyMuted = Boolean(state.melodyMuted);
+
+  const payload: M4lPayloadV2 = {
+    v: 2,
+    id: safeId,
+    n: safeName,
+    b: safeBpm,
+    o: safeOctave,
+    s: compactSteps,
+    vel: clampMidiVelocity(state.velocity),
+    lp: Boolean(state.loop),
+    ts: Boolean(state.transportSync),
+  };
+
+  if (safeTranspose !== 0) {
+    payload.k = safeTranspose;
+  }
+  if (compactMelody.length > 0) {
+    payload.m = compactMelody;
+  }
+  if (safeClipTarget !== 'all') {
+    payload.ct = safeClipTarget;
+  }
+  if (chordsMuted) {
+    payload.cm = true;
+  }
+  if (melodyMuted) {
+    payload.mm = true;
+  }
+  if (typeof progression.isPreset === 'boolean') {
+    payload.p = progression.isPreset;
+  }
+
+  const encoded = toBase64UrlBytes(encodeUtf8(JSON.stringify(payload)));
+  if (encoded.length > maxLength) {
+    throw new Error(
+      'Encoded M4L state length (' +
+        encoded.length +
+        ') exceeds maxLength limit (' +
+        maxLength +
+        ').'
+    );
+  }
+
+  return encoded;
+}
+
+/** Decodes and validates a pattr-safe Base64URL M4L state blob (v1 or v2) without throwing. */
 export function decodeM4lState(
   encoded: string,
   lattice: TonnetzLattice = DEFAULT_LATTICE,
@@ -401,9 +545,11 @@ export function decodeM4lState(
     const json = decodeUtf8(fromBase64UrlBytes(trimmed));
     const parsed = JSON.parse(json) as unknown;
 
-    if (!isPlainRecord(parsed) || parsed.v !== 1) {
+    if (!isPlainRecord(parsed) || (parsed.v !== 1 && parsed.v !== 2)) {
       return { state: null, error: 'Unsupported M4L state version.' };
     }
+
+    const wireVersion = parsed.v;
 
     if (
       typeof parsed.id !== 'string' ||
@@ -421,6 +567,38 @@ export function decodeM4lState(
       return { state: null, error: 'M4L state contains invalid metadata or flags.' };
     }
 
+    let transpose = 0;
+    let clipTarget: M4lClipTarget = 'all';
+    let chordsMuted = false;
+    let melodyMuted = false;
+
+    if (wireVersion === 2) {
+      if (parsed.k !== undefined) {
+        if (!isValidTranspose(parsed.k)) {
+          return { state: null, error: 'M4L state contains invalid transpose.' };
+        }
+        transpose = parsed.k;
+      }
+      if (parsed.ct !== undefined) {
+        if (!isValidClipTarget(parsed.ct)) {
+          return { state: null, error: 'M4L state contains invalid clipTarget.' };
+        }
+        clipTarget = parsed.ct;
+      }
+      if (parsed.cm !== undefined) {
+        if (typeof parsed.cm !== 'boolean') {
+          return { state: null, error: 'M4L state contains invalid chordsMuted flag.' };
+        }
+        chordsMuted = parsed.cm;
+      }
+      if (parsed.mm !== undefined) {
+        if (typeof parsed.mm !== 'boolean') {
+          return { state: null, error: 'M4L state contains invalid melodyMuted flag.' };
+        }
+        melodyMuted = parsed.mm;
+      }
+    }
+
     const progId = parsed.id.trim().slice(0, 80);
     const steps: ProgressionStep[] = [];
 
@@ -432,7 +610,19 @@ export function decodeM4lState(
       if (rawStep.i !== undefined && (typeof rawStep.i !== 'string' || rawStep.i.trim().length === 0)) {
         return { state: null, error: 'M4L state contains an invalid step id.' };
       }
-      if (!isValidBeatCount(rawStep.d) || !Array.isArray(rawStep.t) || rawStep.t.length === 0) {
+      let stepBeats: BeatCount;
+      if (wireVersion === 1) {
+        if (!isValidV1BeatCount(rawStep.d)) {
+          return { state: null, error: 'M4L state step has invalid beats or empty targets.' };
+        }
+        stepBeats = rawStep.d;
+      } else {
+        if (!isValidStepBeats(rawStep.d)) {
+          return { state: null, error: 'M4L state step has invalid beats or empty targets.' };
+        }
+        stepBeats = tick16ToBeat(beatToTick16(rawStep.d));
+      }
+      if (!Array.isArray(rawStep.t) || rawStep.t.length === 0) {
         return { state: null, error: 'M4L state step has invalid beats or empty targets.' };
       }
 
@@ -447,9 +637,21 @@ export function decodeM4lState(
 
       steps.push({
         id: typeof rawStep.i === 'string' ? rawStep.i : progId + '-s' + i,
-        beats: rawStep.d,
+        beats: stepBeats,
         targets,
       });
+    }
+
+    let melody: MelodyNote[] = [];
+    if (wireVersion === 2 && parsed.m !== undefined) {
+      const melodyResult = decodeCompactMelody(parsed.m, getTotalBeats(steps));
+      if (melodyResult.melody === null) {
+        return {
+          state: null,
+          error: melodyResult.error || 'M4L state contains invalid melody data.',
+        };
+      }
+      melody = melodyResult.melody;
     }
 
     const progression: Progression = {
@@ -458,6 +660,8 @@ export function decodeM4lState(
       bpm: Math.round(parsed.b),
       octave: parsed.o,
       steps,
+      transpose,
+      melody,
     };
     if (typeof parsed.p === 'boolean') {
       progression.isPreset = parsed.p;
@@ -465,11 +669,14 @@ export function decodeM4lState(
 
     return {
       state: {
-        version: 1,
+        version: 2,
         progression,
         velocity: parsed.vel,
         loop: parsed.lp,
         transportSync: parsed.ts,
+        clipTarget,
+        chordsMuted,
+        melodyMuted,
       },
       error: null,
     };
