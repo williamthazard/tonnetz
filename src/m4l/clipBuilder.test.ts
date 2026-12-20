@@ -1,6 +1,6 @@
 import { describe, expect, it } from 'vitest';
-import { buildProgressionNoteEvents } from '../music/noteEvents';
-import type { ProgressionStep } from '../music/types';
+import { buildMelodyNoteEvents, buildProgressionNoteEvents } from '../music/noteEvents';
+import type { MelodyNote, ProgressionStep } from '../music/types';
 import {
   buildClipNoteDictionary,
   createMidiClipOnCurrentTrack,
@@ -596,5 +596,77 @@ describe('createMidiClipOnCurrentTrack', () => {
       expect(result.slotIndex).toBeNull();
       expect(result.message.length).toBeGreaterThan(0);
     }
+  });
+
+  it('creates Live clips with transposed fractional-beat chords + tied melody notes and respects clipTarget empty notices', () => {
+    const steps: ProgressionStep[] = [
+      { id: 's0', beats: 0.75, targets: [{ kind: 'triangle', u: 0, v: 0, quality: 'M' }] },
+      { id: 's1', beats: 1.25, targets: [{ kind: 'triangle', u: 1, v: 0, quality: 'M' }] },
+      { id: 's2', beats: 1.5, targets: [{ kind: 'triangle', u: 0, v: 0, quality: 'M' }] },
+    ];
+    const melody: MelodyNote[] = [
+      { id: 'm0', startBeat: 0.5, durationBeats: 0.75, midi: 72, velocity: 112 },
+      { id: 'm1', startBeat: 2.0, durationBeats: 1.5, midi: 76 },
+    ];
+    // Transpose 7 (G): C->G [55,59,62], G->D [62,66,69], C5(72)->G4(67), E5(76)->B4(71)
+    const chordEvents = buildProgressionNoteEvents(steps, 0, 96, 7);
+    const melodyEvents = buildMelodyNoteEvents(melody, 3.5, 0, 96, 7);
+    const combined = [...chordEvents, ...melodyEvents];
+
+    const { factory, calls } = createMockLiveApiFactory({
+      trackId: 88,
+      trackUnquotedpath: 'live_set tracks 4',
+      hasMidiInput: [1],
+      slots: [{ hasClip: [0] }],
+    });
+
+    const result = createMidiClipOnCurrentTrack(
+      {
+        clipName: 'G Fractional Mix',
+        totalBeats: 3.5,
+        notes: combined,
+        clipTarget: 'all',
+      },
+      factory
+    );
+
+    expect(result.ok).toBe(true);
+    expect(calls.createClipCalls).toEqual([
+      { slotPath: 'live_set tracks 4 clip_slots 0', lengthBeats: 3.5 },
+    ]);
+
+    const sentDict = calls.clipCallInvocations[0].args[0] as {
+      notes: Array<{ pitch: number; start_time: number; duration: number; velocity: number; mute: number }>;
+    };
+    expect(sentDict.notes).toHaveLength(11);
+    expect(sentDict.notes).toContainEqual({
+      pitch: 67,
+      start_time: 0.5,
+      duration: 0.75,
+      velocity: 112,
+      mute: 0,
+    });
+    expect(sentDict.notes).toContainEqual({
+      pitch: 71,
+      start_time: 2,
+      duration: 1.5,
+      velocity: 96,
+      mute: 0,
+    });
+
+    // Empty melody clipTarget yields an actionable melody-specific notice without calling LiveAPI
+    const { factory: emptyMelFactory, calls: emptyMelCalls } = createMockLiveApiFactory();
+    const emptyMelRes = createMidiClipOnCurrentTrack(
+      {
+        clipName: 'Empty Melody',
+        totalBeats: 4,
+        notes: [],
+        clipTarget: 'melody',
+      },
+      emptyMelFactory
+    );
+    expect(emptyMelRes.ok).toBe(false);
+    expect(emptyMelRes.message.toLowerCase()).toContain('melody');
+    expect(emptyMelCalls.createdPaths).toHaveLength(0);
   });
 });

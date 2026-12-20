@@ -202,10 +202,11 @@ export function createMidiClipOnCurrentTrack(
     payload.notes.length === 0 ||
     safeTotalBeats <= 0
   ) {
-    return failureResult(
-      safeTotalBeats,
-      'Add at least one chord step before creating a MIDI clip.'
-    );
+    const emptyMsg =
+      payload && payload.clipTarget === 'melody' && safeTotalBeats > 0
+        ? 'Add or generate melody notes before creating a MIDI clip.'
+        : 'Add at least one chord step before creating a MIDI clip.';
+    return failureResult(safeTotalBeats, emptyMsg);
   }
 
   if (typeof createLiveApi !== 'function') {

@@ -61,6 +61,7 @@ export interface WebMidiSnapshot {
   ports: MidiPortInfo[];
   selectedPortId: string | null;
   channel: number;
+  melodyChannel?: number | null;
   velocity: number;
   error: string | null;
 }
@@ -85,12 +86,15 @@ interface PendingOnsetTask {
 
 interface ActiveReleaseTask {
   portId: string;
+  channelIndex: number;
   releaseNow: (sendMidiOff?: boolean) => void;
 }
 
 const DEFAULT_CHANNEL = 1;
+const DEFAULT_MELODY_CHANNEL = 2;
 const DEFAULT_VELOCITY = 96;
 const DEFAULT_DURATION_MS = 900;
+const DEFAULT_MELODY_DURATION_MS = 450;
 const IAC_DRIVER_PATTERN = /iac\s*driver/i;
 
 function getDefaultNavigator(): WebMidiNavigatorLike | undefined {
@@ -171,6 +175,7 @@ export class WebMidiOutputEngine {
   private ports: MidiPortInfo[] = [];
   private selectedPortId: string | null = null;
   private channel = DEFAULT_CHANNEL;
+  private melodyChannel: number | null = DEFAULT_MELODY_CHANNEL;
   private velocity = DEFAULT_VELOCITY;
   private error: string | null = null;
   private disposed = false;
@@ -236,6 +241,7 @@ export class WebMidiOutputEngine {
       ports: this.ports.map((port) => ({ ...port })),
       selectedPortId: this.selectedPortId,
       channel: this.channel,
+      melodyChannel: this.melodyChannel,
       velocity: this.velocity,
       error: this.error,
     };
@@ -367,6 +373,17 @@ export class WebMidiOutputEngine {
     this.emitSnapshot();
   }
 
+  private resolveChannelIndex(channelOverride?: number | null): number {
+    if (typeof channelOverride === 'number' && isFinite(channelOverride)) {
+      return (clampChannel(channelOverride) ?? this.channel) - 1;
+    }
+    return this.channel - 1;
+  }
+
+  private resolveMelodyChannelIndex(): number {
+    return this.melodyChannel === null ? this.channel - 1 : this.melodyChannel - 1;
+  }
+
   setChannel(channel: number): void {
     if (this.disposed) {
       return;
@@ -375,8 +392,30 @@ export class WebMidiOutputEngine {
     if (clamped === null || clamped === this.channel) {
       return;
     }
-    this.releaseHeldNotes(true);
+    this.releaseHeldNotes(true, undefined, this.channel - 1);
     this.channel = clamped;
+    this.emitSnapshot();
+  }
+
+  setMelodyChannel(channel: number | null): void {
+    if (this.disposed) {
+      return;
+    }
+    let next: number | null;
+    if (channel === null) {
+      next = null;
+    } else {
+      const clamped = clampChannel(channel);
+      if (clamped === null) {
+        return;
+      }
+      next = clamped;
+    }
+    if (next === this.melodyChannel) {
+      return;
+    }
+    this.releaseHeldNotes(true, undefined, this.resolveMelodyChannelIndex());
+    this.melodyChannel = next;
     this.emitSnapshot();
   }
 
@@ -398,16 +437,26 @@ export class WebMidiOutputEngine {
   playNotes(
     midiNotes: readonly number[],
     durationMs = DEFAULT_DURATION_MS,
+    velocity?: number,
+    channelOverride?: number | null
+  ): ScheduledMidiHandle {
+    return this.scheduleNotes(midiNotes, 0, durationMs, velocity, channelOverride);
+  }
+
+  playMelodyNote(
+    midi: number,
+    durationMs = DEFAULT_MELODY_DURATION_MS,
     velocity?: number
   ): ScheduledMidiHandle {
-    return this.scheduleNotes(midiNotes, 0, durationMs, velocity);
+    return this.playNotes([midi], durationMs, velocity, this.melodyChannel);
   }
 
   scheduleNotes(
     midiNotes: readonly number[],
     delayMs: number,
     durationMs: number,
-    velocity?: number
+    velocity?: number,
+    channelOverride?: number | null
   ): ScheduledMidiHandle {
     if (this.disposed) {
       return { cancel: () => {} };
@@ -425,9 +474,18 @@ export class WebMidiOutputEngine {
         ? Math.max(1, durationMs)
         : DEFAULT_DURATION_MS;
     const safeVelocity = clampMidiVelocity(velocity ?? this.velocity);
+    const resolvedChannelOverride =
+      typeof channelOverride === 'number' && isFinite(channelOverride)
+        ? clampChannel(channelOverride)
+        : null;
 
     if (safeDelayMs === 0) {
-      return this.startNoteGroup(pitches, safeDurationMs, safeVelocity);
+      return this.startNoteGroup(
+        pitches,
+        safeDurationMs,
+        safeVelocity,
+        this.resolveChannelIndex(resolvedChannelOverride)
+      );
     }
 
     let cancelled = false;
@@ -453,17 +511,32 @@ export class WebMidiOutputEngine {
       if (cancelled || this.disposed) {
         return;
       }
-      activeHandle = this.startNoteGroup(pitches, safeDurationMs, safeVelocity);
+      activeHandle = this.startNoteGroup(
+        pitches,
+        safeDurationMs,
+        safeVelocity,
+        this.resolveChannelIndex(resolvedChannelOverride)
+      );
     }, safeDelayMs);
 
     this.pendingOnsets.add(pendingTask);
     return { cancel: pendingTask.cancel };
   }
 
+  scheduleMelodyNote(
+    midi: number,
+    delayMs: number,
+    durationMs: number,
+    velocity?: number
+  ): ScheduledMidiHandle {
+    return this.scheduleNotes([midi], delayMs, durationMs, velocity, this.melodyChannel);
+  }
+
   private startNoteGroup(
     pitches: readonly number[],
     durationMs: number,
-    velocity: number
+    velocity: number,
+    channelIndex: number
   ): ScheduledMidiHandle {
     const portId = this.selectedPortId;
     const output = portId ? this.outputsById.get(portId) : undefined;
@@ -471,7 +544,6 @@ export class WebMidiOutputEngine {
       return { cancel: () => {} };
     }
 
-    const channelIndex = this.channel - 1;
     const startedPitches: number[] = [];
 
     for (let i = 0; i < pitches.length; i++) {
@@ -504,6 +576,7 @@ export class WebMidiOutputEngine {
 
     const releaseTask: ActiveReleaseTask = {
       portId,
+      channelIndex,
       releaseNow: (sendMidiOff = true) => {
         if (released) return;
         released = true;
@@ -552,14 +625,24 @@ export class WebMidiOutputEngine {
     }
   }
 
-  private releaseHeldNotes(sendMidiOff: boolean, filterPortId?: string): void {
+  private releaseHeldNotes(
+    sendMidiOff: boolean,
+    filterPortId?: string,
+    filterChannelIndex?: number
+  ): void {
     for (const task of Array.from(this.activeReleases)) {
-      if (filterPortId === undefined || task.portId === filterPortId) {
+      if (
+        (filterPortId === undefined || task.portId === filterPortId) &&
+        (filterChannelIndex === undefined || task.channelIndex === filterChannelIndex)
+      ) {
         task.releaseNow(sendMidiOff);
       }
     }
     for (const [key, entry] of Array.from(this.heldNotes.entries())) {
-      if (filterPortId === undefined || entry.portId === filterPortId) {
+      if (
+        (filterPortId === undefined || entry.portId === filterPortId) &&
+        (filterChannelIndex === undefined || entry.channelIndex === filterChannelIndex)
+      ) {
         this.heldNotes.delete(key);
         if (sendMidiOff && entry.output.state !== 'disconnected') {
           this.safeSend(entry.output, [0x80 | entry.channelIndex, entry.pitch, 0]);
@@ -610,6 +693,16 @@ export class WebMidiOutputEngine {
         const targetKey = `${this.selectedPortId}:${channelIndex}`;
         if (!targets.has(targetKey)) {
           targets.set(targetKey, { output: selectedOutput, channelIndex });
+        }
+        if (this.melodyChannel !== null) {
+          const melodyChannelIndex = this.melodyChannel - 1;
+          const melodyTargetKey = `${this.selectedPortId}:${melodyChannelIndex}`;
+          if (!targets.has(melodyTargetKey)) {
+            targets.set(melodyTargetKey, {
+              output: selectedOutput,
+              channelIndex: melodyChannelIndex,
+            });
+          }
         }
         outputsToClear.set(this.selectedPortId, selectedOutput);
       }

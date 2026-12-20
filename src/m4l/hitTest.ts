@@ -1,4 +1,17 @@
-import type { Point2D, SelectionTarget, TonnetzLattice, TonnetzNode } from '../music/types';
+import { beatToTick16, tick16ToBeat } from '../music/noteEvents';
+import { clampMidiPitch } from '../music/tonnetz';
+import type {
+  BeatCount,
+  EntryMode,
+  M4lClipTarget,
+  M4lViewMode,
+  MelodyGridResolution,
+  MelodyStyle,
+  Point2D,
+  SelectionTarget,
+  TonnetzLattice,
+  TonnetzNode,
+} from '../music/types';
 
 export interface M4lLayoutMetrics {
   headerHeight: number;
@@ -13,6 +26,46 @@ export const DEFAULT_M4L_LAYOUT: M4lLayoutMetrics = {
 };
 
 export const DEFAULT_NODE_HIT_RADIUS = 22;
+export const DEFAULT_MELODY_ROLL_LOW_MIDI = 60;
+export const DEFAULT_MELODY_ROLL_ROWS = 24;
+
+export interface Rect2D {
+  x: number;
+  y: number;
+  width: number;
+  height: number;
+}
+
+export interface MelodyRollGrid {
+  gridX: number;
+  gridY: number;
+  gridWidth: number;
+  gridHeight: number;
+  totalBeats: number;
+  gridResolution: MelodyGridResolution;
+  baseLowMidi: number;
+  rowCount: number;
+}
+
+export interface MelodyCellHit {
+  tick16: number;
+  startBeat: number;
+  rowIndex: number;
+  midi: number;
+}
+
+export interface M4lPaneLayout {
+  width: number;
+  height: number;
+  viewMode: M4lViewMode;
+  headerRect: Rect2D;
+  latticeRect: Rect2D | null;
+  melodyPaneRect: Rect2D | null;
+  melodyToolbarRect: Rect2D | null;
+  melodyGrid: MelodyRollGrid | null;
+  stripRect: Rect2D;
+  latticeTransform: ViewportTransform | null;
+}
 
 export interface ViewportTransform {
   width: number;
@@ -48,10 +101,32 @@ export type UiActionHit =
   | { kind: 'scroll_steps_prev' }
   | { kind: 'scroll_steps_next' }
   | { kind: 'select_step'; stepIndex: number }
-  | { kind: 'cycle_step_beats'; stepIndex: number }
+  | { kind: 'cycle_step_beats'; stepIndex: number; quick?: boolean }
+  | { kind: 'adjust_step_beats'; stepIndex: number; delta: number }
+  | { kind: 'set_step_beats'; stepIndex: number; beats: BeatCount }
   | { kind: 'move_step'; stepIndex: number; direction: -1 | 1 }
   | { kind: 'duplicate_step'; stepIndex: number }
-  | { kind: 'remove_step'; stepIndex: number };
+  | { kind: 'remove_step'; stepIndex: number }
+  | { kind: 'set_transpose'; transpose: number }
+  | { kind: 'cycle_transpose'; direction?: -1 | 1 }
+  | { kind: 'set_entry_mode'; entryMode: EntryMode }
+  | { kind: 'set_view_mode'; viewMode: M4lViewMode }
+  | { kind: 'cycle_melody_style'; direction?: -1 | 1 }
+  | { kind: 'set_melody_grid'; grid: MelodyGridResolution }
+  | { kind: 'cycle_melody_grid' }
+  | { kind: 'shift_melody_octave'; delta: -1 | 1 }
+  | { kind: 'generate_melody'; style?: MelodyStyle }
+  | { kind: 'clear_melody' }
+  | { kind: 'insert_melody_rest'; beats?: number }
+  | { kind: 'toggle_melody_cell'; startBeat: number; midi: number }
+  | { kind: 'set_melody_duration'; noteId?: string; durationBeats?: number; delta?: number }
+  | { kind: 'remove_melody_note'; noteId?: string }
+  | { kind: 'toggle_mute_chords' }
+  | { kind: 'toggle_mute_melody' }
+  | { kind: 'cycle_clip_target'; direction?: -1 | 1 }
+  | { kind: 'set_clip_target'; clipTarget: M4lClipTarget }
+  | { kind: 'undo' }
+  | { kind: 'redo' };
 
 export interface UiHitRegion {
   id: string;
@@ -295,4 +370,364 @@ export function findHitRegion(
   }
 
   return null;
+}
+
+/**
+ * Maps a Melody Roll row index (0 = top highest pitch) to an untransposed base-C MIDI pitch.
+ * Returns `null` when `rowIndex` is out of `[0, rowCount)`.
+ */
+export function melodyRollRowPitch(
+  rowIndex: number,
+  baseLowMidi: number = DEFAULT_MELODY_ROLL_LOW_MIDI,
+  rowCount: number = DEFAULT_MELODY_ROLL_ROWS
+): number | null {
+  if (
+    typeof rowIndex !== 'number' ||
+    !isFinite(rowIndex) ||
+    typeof rowCount !== 'number' ||
+    !isFinite(rowCount) ||
+    rowCount <= 0
+  ) {
+    return null;
+  }
+  const safeRow = Math.floor(rowIndex);
+  const safeCount = Math.floor(rowCount);
+  if (safeRow < 0 || safeRow >= safeCount) {
+    return null;
+  }
+  const safeLow =
+    typeof baseLowMidi === 'number' && isFinite(baseLowMidi)
+      ? Math.round(baseLowMidi)
+      : DEFAULT_MELODY_ROLL_LOW_MIDI;
+  return clampMidiPitch(safeLow + (safeCount - 1 - safeRow));
+}
+
+/**
+ * Inverse projection mapping an untransposed base-C MIDI pitch back into a Melody Roll row index.
+ * Returns `null` when the pitch lies outside `[baseLowMidi, baseLowMidi + rowCount)`.
+ */
+export function melodyPitchToRollRow(
+  midi: number,
+  baseLowMidi: number = DEFAULT_MELODY_ROLL_LOW_MIDI,
+  rowCount: number = DEFAULT_MELODY_ROLL_ROWS
+): number | null {
+  if (
+    typeof midi !== 'number' ||
+    !isFinite(midi) ||
+    typeof rowCount !== 'number' ||
+    !isFinite(rowCount) ||
+    rowCount <= 0
+  ) {
+    return null;
+  }
+  const safeCount = Math.floor(rowCount);
+  const safeLow =
+    typeof baseLowMidi === 'number' && isFinite(baseLowMidi)
+      ? Math.round(baseLowMidi)
+      : DEFAULT_MELODY_ROLL_LOW_MIDI;
+  const roundedMidi = Math.round(midi);
+  const offset = roundedMidi - safeLow;
+  if (offset < 0 || offset >= safeCount) {
+    return null;
+  }
+  return safeCount - 1 - offset;
+}
+
+function buildMelodyPaneGeometry(
+  paneRect: Rect2D,
+  safeWidth: number,
+  totalBeats: number,
+  gridResolution: MelodyGridResolution,
+  baseLowMidi: number,
+  rowCount: number
+): { toolbarRect: Rect2D; grid: MelodyRollGrid } {
+  const toolbarH = paneRect.height >= 96 ? 24 : 20;
+  const chordHeaderH = paneRect.height >= 96 ? 18 : 14;
+  const gutterW = safeWidth >= 560 ? 44 : 36;
+  const padRight = 6;
+
+  const toolbarRect: Rect2D = {
+    x: paneRect.x + 4,
+    y: paneRect.y + 2,
+    width: Math.max(1, paneRect.width - 8),
+    height: toolbarH,
+  };
+
+  const gridX = paneRect.x + gutterW;
+  const gridY = toolbarRect.y + toolbarRect.height + 2 + chordHeaderH;
+  const gridWidth = Math.max(1, paneRect.width - gutterW - padRight);
+  const gridHeight = Math.max(1, paneRect.y + paneRect.height - 4 - gridY);
+
+  const safeTotalBeats =
+    typeof totalBeats === 'number' && isFinite(totalBeats) && totalBeats > 0 ? totalBeats : 8;
+  const safeGrid: MelodyGridResolution =
+    gridResolution === 0.25 || gridResolution === 0.5 || gridResolution === 1
+      ? gridResolution
+      : 0.5;
+  const safeLow =
+    typeof baseLowMidi === 'number' && isFinite(baseLowMidi)
+      ? Math.round(baseLowMidi)
+      : DEFAULT_MELODY_ROLL_LOW_MIDI;
+  const safeRows =
+    typeof rowCount === 'number' && isFinite(rowCount) && rowCount > 0
+      ? Math.floor(rowCount)
+      : DEFAULT_MELODY_ROLL_ROWS;
+
+  return {
+    toolbarRect,
+    grid: {
+      gridX,
+      gridY,
+      gridWidth,
+      gridHeight,
+      totalBeats: safeTotalBeats,
+      gridResolution: safeGrid,
+      baseLowMidi: safeLow,
+      rowCount: safeRows,
+    },
+  };
+}
+
+/**
+ * Computes responsive, pairwise non-overlapping layout rectangles for header, lattice plot,
+ * optional Melody Roll pane, and bottom progression strip across `lattice | split | melody` views.
+ */
+export function computeM4lPaneLayout(
+  lattice: TonnetzLattice,
+  width: number,
+  height: number,
+  viewMode: M4lViewMode = 'lattice',
+  totalBeats: number = 8,
+  gridResolution: MelodyGridResolution = 0.5,
+  baseLowMidi: number = DEFAULT_MELODY_ROLL_LOW_MIDI,
+  rowCount: number = DEFAULT_MELODY_ROLL_ROWS,
+  layout: Partial<M4lLayoutMetrics> = {}
+): M4lPaneLayout {
+  const safeSize = sanitizeCanvasSize(width, height);
+  const safeWidth = safeSize.width;
+  const safeHeight = safeSize.height;
+
+  const headerHeight = sanitizeNonNegative(
+    layout.headerHeight !== undefined ? layout.headerHeight : DEFAULT_M4L_LAYOUT.headerHeight,
+    DEFAULT_M4L_LAYOUT.headerHeight
+  );
+  const stripHeight = sanitizeNonNegative(
+    layout.stripHeight !== undefined ? layout.stripHeight : DEFAULT_M4L_LAYOUT.stripHeight,
+    DEFAULT_M4L_LAYOUT.stripHeight
+  );
+  const padding = sanitizeNonNegative(
+    layout.padding !== undefined ? layout.padding : DEFAULT_M4L_LAYOUT.padding,
+    DEFAULT_M4L_LAYOUT.padding
+  );
+
+  const headerRect: Rect2D = { x: 0, y: 0, width: safeWidth, height: headerHeight };
+  const stripRect: Rect2D = {
+    x: 0,
+    y: Math.max(headerHeight, safeHeight - stripHeight),
+    width: safeWidth,
+    height: stripHeight,
+  };
+  const middleY = headerHeight;
+  const middleH = Math.max(2, stripRect.y - middleY);
+
+  if (viewMode === 'melody') {
+    const melodyPaneRect: Rect2D = {
+      x: 4,
+      y: middleY + 2,
+      width: Math.max(1, safeWidth - 8),
+      height: Math.max(1, middleH - 4),
+    };
+    const melGeom = buildMelodyPaneGeometry(
+      melodyPaneRect,
+      safeWidth,
+      totalBeats,
+      gridResolution,
+      baseLowMidi,
+      rowCount
+    );
+    return {
+      width: safeWidth,
+      height: safeHeight,
+      viewMode,
+      headerRect,
+      latticeRect: null,
+      melodyPaneRect,
+      melodyToolbarRect: melGeom.toolbarRect,
+      melodyGrid: melGeom.grid,
+      stripRect,
+      latticeTransform: null,
+    };
+  }
+
+  if (viewMode === 'split') {
+    const gap = 6;
+    const usableH = Math.max(2, middleH - gap);
+    const latticeH = Math.max(1, Math.floor(usableH * 0.52));
+    const melodyH = Math.max(1, usableH - latticeH);
+    const latticeRect: Rect2D = { x: 0, y: middleY, width: safeWidth, height: latticeH };
+    const splitStripHeight = safeHeight - headerHeight - latticeH;
+    const splitPadding = Math.min(padding, Math.max(4, Math.floor(latticeH * 0.08)));
+    const latticeTransform = computeViewportTransform(lattice, safeWidth, safeHeight, {
+      headerHeight,
+      stripHeight: splitStripHeight,
+      padding: splitPadding,
+    });
+    const melodyPaneRect: Rect2D = {
+      x: 4,
+      y: middleY + latticeH + gap,
+      width: Math.max(1, safeWidth - 8),
+      height: melodyH,
+    };
+    const melGeom = buildMelodyPaneGeometry(
+      melodyPaneRect,
+      safeWidth,
+      totalBeats,
+      gridResolution,
+      baseLowMidi,
+      rowCount
+    );
+    return {
+      width: safeWidth,
+      height: safeHeight,
+      viewMode,
+      headerRect,
+      latticeRect,
+      melodyPaneRect,
+      melodyToolbarRect: melGeom.toolbarRect,
+      melodyGrid: melGeom.grid,
+      stripRect,
+      latticeTransform,
+    };
+  }
+
+  const latticeRect: Rect2D = { x: 0, y: middleY, width: safeWidth, height: middleH };
+  const latticeTransform = computeViewportTransform(lattice, safeWidth, safeHeight, {
+    headerHeight,
+    stripHeight,
+    padding,
+  });
+
+  return {
+    width: safeWidth,
+    height: safeHeight,
+    viewMode: 'lattice',
+    headerRect,
+    latticeRect,
+    melodyPaneRect: null,
+    melodyToolbarRect: null,
+    melodyGrid: null,
+    stripRect,
+    latticeTransform,
+  };
+}
+
+/**
+ * Hit-tests canvas pixel `(screenX, screenY)` inside `grid`, snapping horizontally to the
+ * active `gridResolution` in integer `tick16` space and vertically to a base-C MIDI pitch.
+ */
+export function hitTestMelodyCell(
+  screenX: number,
+  screenY: number,
+  grid: MelodyRollGrid | null | undefined
+): MelodyCellHit | null {
+  if (
+    !grid ||
+    typeof screenX !== 'number' ||
+    typeof screenY !== 'number' ||
+    !isFinite(screenX) ||
+    !isFinite(screenY) ||
+    grid.gridWidth <= 0 ||
+    grid.gridHeight <= 0 ||
+    grid.totalBeats <= 0 ||
+    grid.rowCount <= 0
+  ) {
+    return null;
+  }
+
+  if (
+    screenX < grid.gridX ||
+    screenX >= grid.gridX + grid.gridWidth ||
+    screenY < grid.gridY ||
+    screenY >= grid.gridY + grid.gridHeight
+  ) {
+    return null;
+  }
+
+  const totalTicks = beatToTick16(grid.totalBeats);
+  if (totalTicks <= 0) {
+    return null;
+  }
+
+  const stepTicks = Math.max(1, beatToTick16(grid.gridResolution));
+  const rx = (screenX - grid.gridX) / grid.gridWidth;
+  const rawTick = rx * totalTicks;
+  const colIndex = Math.floor(rawTick / stepTicks + 1e-9);
+  const tick16 = Math.min(totalTicks - 1, Math.max(0, colIndex * stepTicks));
+
+  const ry = (screenY - grid.gridY) / grid.gridHeight;
+  const rowIndex = Math.min(
+    grid.rowCount - 1,
+    Math.max(0, Math.floor(ry * grid.rowCount + 1e-9))
+  );
+  const midi = melodyRollRowPitch(rowIndex, grid.baseLowMidi, grid.rowCount);
+  if (midi === null) {
+    return null;
+  }
+
+  return {
+    tick16,
+    startBeat: tick16ToBeat(tick16),
+    rowIndex,
+    midi,
+  };
+}
+
+/** Projects a melody note `(startBeat, durationBeats, midi)` into canvas pixel bounds inside `grid`. */
+export function melodyNoteToRect(
+  startBeat: number,
+  durationBeats: number,
+  midi: number,
+  grid: MelodyRollGrid | null | undefined
+): Rect2D | null {
+  if (
+    !grid ||
+    grid.gridWidth <= 0 ||
+    grid.gridHeight <= 0 ||
+    grid.totalBeats <= 0 ||
+    grid.rowCount <= 0
+  ) {
+    return null;
+  }
+  const totalTicks = beatToTick16(grid.totalBeats);
+  if (totalTicks <= 0) {
+    return null;
+  }
+
+  const rowIndex = melodyPitchToRollRow(midi, grid.baseLowMidi, grid.rowCount);
+  if (rowIndex === null) {
+    return null;
+  }
+
+  const startTick = beatToTick16(startBeat);
+  const durTick = beatToTick16(durationBeats);
+  if (durTick <= 0 || startTick < 0 || startTick >= totalTicks) {
+    return null;
+  }
+
+  const clampedEndTick = Math.min(totalTicks, startTick + durTick);
+  if (clampedEndTick <= startTick) {
+    return null;
+  }
+
+  const x = grid.gridX + (startTick / totalTicks) * grid.gridWidth;
+  const width = ((clampedEndTick - startTick) / totalTicks) * grid.gridWidth;
+  const rowH = grid.gridHeight / grid.rowCount;
+  const y = grid.gridY + rowIndex * rowH;
+
+  return {
+    x,
+    y,
+    width,
+    height: rowH,
+  };
 }

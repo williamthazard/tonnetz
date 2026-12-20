@@ -3,16 +3,20 @@ import {
   PITCH_NAMES,
   buildTonnetzLattice,
   getTargetPitchClasses,
+  getTargetRootPc,
   getTargetsCentroid,
   getTargetsPitchClasses,
   isValidTarget,
+  melodyTransposeShift,
   midiToFreq,
   midiToNoteName,
   nodeId,
+  normalizeTranspose,
   pitchClassAt,
   targetKey,
   triangleId,
   voiceChord,
+  voiceMelodyNote,
 } from './tonnetz';
 
 describe('tonnetz geometry and voicing', () => {
@@ -108,5 +112,69 @@ describe('tonnetz geometry and voicing', () => {
     expect(midiToNoteName(60)).toBe('C4');
     expect(midiToNoteName(64)).toBe('E4');
     expect(midiToNoteName(72)).toBe('C5');
+  });
+
+  it('centers the lattice on any key transpose without altering 37-node / 52-triangle geometry', () => {
+    const cLattice = buildTonnetzLattice(0);
+    const gLattice = buildTonnetzLattice(7);
+
+    expect(gLattice.nodes).toHaveLength(37);
+    expect(gLattice.triangles).toHaveLength(52);
+    expect(gLattice.viewBox).toEqual(cLattice.viewBox);
+
+    expect(gLattice.nodeById.get(nodeId(0, 0))).toMatchObject({ pc: 7, name: 'G' });
+    expect(gLattice.nodeById.get(nodeId(1, 0))).toMatchObject({ pc: 2, name: 'D' });
+    expect(gLattice.nodeById.get(nodeId(0, 1))).toMatchObject({ pc: 11, name: 'B' });
+
+    const gMajor = gLattice.triangleById.get(triangleId(0, 0, 'M'));
+    expect(gMajor?.label).toBe('G');
+    expect(gMajor?.pitchClasses).toEqual([7, 11, 2]);
+
+    expect(new Set(gLattice.nodes.map((n) => n.pc)).size).toBe(12);
+    expect(new Set(gLattice.triangles.filter((t) => t.quality === 'M').map((t) => t.rootPc)).size).toBe(12);
+    expect(new Set(gLattice.triangles.filter((t) => t.quality === 'm').map((t) => t.rootPc)).size).toBe(12);
+
+    // Geometry coordinates remain undistorted across keys
+    for (let i = 0; i < cLattice.nodes.length; i++) {
+      expect(gLattice.nodes[i].x).toBe(cLattice.nodes[i].x);
+      expect(gLattice.nodes[i].y).toBe(cLattice.nodes[i].y);
+    }
+
+    // Handles negative, out-of-range, non-integer, and non-finite transpose values cleanly
+    expect(normalizeTranspose(-5)).toBe(7);
+    expect(normalizeTranspose(19)).toBe(7);
+    expect(normalizeTranspose(7.2)).toBe(7);
+    expect(normalizeTranspose(Number.NaN)).toBe(0);
+    expect(pitchClassAt(0, 0, -5)).toBe(7);
+    expect(pitchClassAt(0, 0, 19)).toBe(7);
+    expect(buildTonnetzLattice(-5).nodeById.get(nodeId(0, 0))?.name).toBe('G');
+  });
+
+  it('maintains exact chord-to-melody interval invariance across all 12 keys', () => {
+    expect(melodyTransposeShift(0)).toBe(0);
+    expect(melodyTransposeShift(4)).toBe(4);
+    expect(melodyTransposeShift(5)).toBe(-7);
+    expect(melodyTransposeShift(7)).toBe(-5);
+    expect(melodyTransposeShift(-5)).toBe(-5);
+    expect(melodyTransposeShift(19)).toBe(-5);
+
+    const targets = [
+      { kind: 'triangle' as const, u: 0, v: 0, quality: 'M' as const },
+      { kind: 'triangle' as const, u: 0, v: 1, quality: 'm' as const },
+    ];
+
+    for (let transpose = 0; transpose < 12; transpose++) {
+      const pcs = getTargetsPitchClasses(targets, transpose);
+      const rootPc = getTargetRootPc(targets[0], transpose);
+      const chordBass = voiceChord(pcs, rootPc, 0)[0];
+
+      expect(voiceMelodyNote(72, transpose, 0) - chordBass).toBe(12);
+      expect(voiceMelodyNote(64, transpose, 0) - chordBass).toBe(4);
+    }
+
+    expect(voiceMelodyNote(72, 7, 0)).toBe(67);
+    expect(voiceMelodyNote(72, 7, 1)).toBe(79);
+    expect(voiceMelodyNote(127, 4, 1)).toBe(127);
+    expect(voiceMelodyNote(0, 7, -1)).toBe(0);
   });
 });

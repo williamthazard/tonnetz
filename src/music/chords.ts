@@ -148,11 +148,14 @@ export function identifyChord(
   };
 }
 
-export function describeTargets(targets: readonly SelectionTarget[]): ChordIdentity {
+export function describeTargets(
+  targets: readonly SelectionTarget[],
+  transpose: number = 0
+): ChordIdentity {
   if (targets.length === 0) {
     return { label: '—', root: null, bass: null, pitchClasses: [], noteNames: [] };
   }
-  const pcs = getTargetsPitchClasses(targets);
-  const preferredRoot = getTargetRootPc(targets[0]);
+  const pcs = getTargetsPitchClasses(targets, transpose);
+  const preferredRoot = getTargetRootPc(targets[0], transpose);
   return identifyChord(pcs, preferredRoot);
 }

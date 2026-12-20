@@ -13,6 +13,7 @@ function makeSnapshot(overrides: Partial<WebMidiSnapshot> = {}): WebMidiSnapshot
     ports: [],
     selectedPortId: null,
     channel: 1,
+    melodyChannel: 2,
     velocity: 96,
     error: null,
     ...overrides,
@@ -28,6 +29,7 @@ interface HarnessProps {
   onConnect?: () => void;
   onPortChange?: (portId: string | null) => void;
   onChannelChange?: (channel: number) => void;
+  onMelodyChannelChange?: (channel: number | null) => void;
   onVelocityChange?: (velocity: number) => void;
   onPanic?: () => void;
   onParentKeyDown?: (event: React.KeyboardEvent<HTMLDivElement>) => void;
@@ -43,6 +45,7 @@ function PopoverTestHarness({
   onConnect = vi.fn(),
   onPortChange = vi.fn(),
   onChannelChange = vi.fn(),
+  onMelodyChannelChange = vi.fn(),
   onVelocityChange = vi.fn(),
   onPanic = vi.fn(),
   onParentKeyDown,
@@ -85,6 +88,7 @@ function PopoverTestHarness({
             onConnect={onConnect}
             onPortChange={onPortChange}
             onChannelChange={onChannelChange}
+            onMelodyChannelChange={onMelodyChannelChange}
             onVelocityChange={onVelocityChange}
             onPanic={onPanic}
           />
@@ -125,17 +129,19 @@ describe('MidiPopover', () => {
 
     expect(screen.getByRole('button', { name: /connect midi/i })).toBeDisabled();
     expect(screen.getByLabelText(/output port/i)).toBeDisabled();
-    expect(screen.getByLabelText(/channel/i)).toBeDisabled();
+    expect(screen.getByLabelText(/chords channel/i)).toBeDisabled();
+    expect(screen.getByLabelText(/melody channel/i)).toBeDisabled();
     expect(screen.getByLabelText(/velocity/i)).toBeDisabled();
     expect(screen.getByRole('button', { name: /panic/i })).toBeDisabled();
   });
 
-  it('renders output mode buttons, port/channel/velocity controls, Panic button, and 3-step IAC guide when supported', async () => {
+  it('renders output mode buttons, port/dual-channel/velocity controls, Panic button, and 3-step IAC guide when supported', async () => {
     const user = userEvent.setup();
     const onModeChange = vi.fn();
     const onConnect = vi.fn();
     const onPortChange = vi.fn();
     const onChannelChange = vi.fn();
+    const onMelodyChannelChange = vi.fn();
     const onVelocityChange = vi.fn();
     const onPanic = vi.fn();
 
@@ -160,6 +166,7 @@ describe('MidiPopover', () => {
       ],
       selectedPortId: 'iac-1',
       channel: 3,
+      melodyChannel: 2,
       velocity: 108,
     });
 
@@ -182,6 +189,7 @@ describe('MidiPopover', () => {
         onConnect={onConnect}
         onPortChange={onPortChange}
         onChannelChange={onChannelChange}
+        onMelodyChannelChange={onMelodyChannelChange}
         onVelocityChange={onVelocityChange}
         onPanic={onPanic}
       />
@@ -212,12 +220,22 @@ describe('MidiPopover', () => {
     await user.selectOptions(portSelect, 'usb-1');
     expect(onPortChange).toHaveBeenCalledWith('usb-1');
 
-    const channelSelect = screen.getByLabelText(/channel/i) as HTMLSelectElement;
+    const channelSelect = screen.getByLabelText(/chords channel/i) as HTMLSelectElement;
     expect(channelSelect).toHaveAttribute('id', 'midi-channel-select');
     expect(channelSelect.options).toHaveLength(16);
     expect(channelSelect.value).toBe('3');
     await user.selectOptions(channelSelect, '12');
     expect(onChannelChange).toHaveBeenCalledWith(12);
+
+    const melodyChannelSelect = screen.getByLabelText(/melody channel/i) as HTMLSelectElement;
+    expect(melodyChannelSelect).toHaveAttribute('id', 'midi-melody-channel-select');
+    expect(melodyChannelSelect.options).toHaveLength(17);
+    expect(melodyChannelSelect.options[0].textContent).toBe('Same as Chords');
+    expect(melodyChannelSelect.value).toBe('2');
+    await user.selectOptions(melodyChannelSelect, '6');
+    expect(onMelodyChannelChange).toHaveBeenCalledWith(6);
+    await user.selectOptions(melodyChannelSelect, '');
+    expect(onMelodyChannelChange).toHaveBeenCalledWith(null);
 
     const velocityInput = screen.getByLabelText(/velocity/i) as HTMLInputElement;
     expect(velocityInput).toHaveAttribute('id', 'midi-velocity-range');
@@ -239,6 +257,7 @@ describe('MidiPopover', () => {
     expect(details!.open).toBe(true);
     expect(details!).toHaveTextContent(/audio midi setup/i);
     expect(details!).toHaveTextContent(/link, tempo & midi/i);
+    expect(details!).toHaveTextContent(/melody/i);
   });
 
   it('closes on Escape, stops propagation, restores focus to triggerRef, and closes cleanly on outside clicks', async () => {
@@ -260,9 +279,9 @@ describe('MidiPopover', () => {
 
       const dialog = screen.getByRole('dialog', { name: /ableton live midi settings/i });
       const triggerBtn = screen.getByTestId('midi-trigger');
-      const channelSelect = screen.getByLabelText(/channel/i);
-      channelSelect.focus();
-      expect(channelSelect).toHaveFocus();
+      const melodyChannelSelect = screen.getByLabelText(/melody channel/i);
+      melodyChannelSelect.focus();
+      expect(melodyChannelSelect).toHaveFocus();
 
       const escapeEvent = new KeyboardEvent('keydown', {
         key: 'Escape',
@@ -271,7 +290,7 @@ describe('MidiPopover', () => {
       });
       const stopPropSpy = vi.spyOn(escapeEvent, 'stopPropagation');
       act(() => {
-        channelSelect.dispatchEvent(escapeEvent);
+        melodyChannelSelect.dispatchEvent(escapeEvent);
       });
 
       expect(stopPropSpy).toHaveBeenCalled();
@@ -285,7 +304,7 @@ describe('MidiPopover', () => {
       await user.click(triggerBtn);
       expect(screen.getByRole('dialog', { name: /ableton live midi settings/i })).toBeInTheDocument();
 
-      await user.click(screen.getByLabelText(/channel/i));
+      await user.click(screen.getByLabelText(/chords channel/i));
       expect(onClose).toHaveBeenCalledTimes(1);
 
       await user.click(triggerBtn);

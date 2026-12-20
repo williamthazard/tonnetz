@@ -1,8 +1,14 @@
 import { describe, expect, it } from 'vitest';
 import { decodeM4lState, encodeM4lState } from '../midi/progressionCodec';
 import { STARTER_PRESETS } from '../music/presets';
-import { buildTonnetzLattice } from '../music/tonnetz';
-import { computeViewportTransform, latticeToScreen, type UiHitRegion } from './hitTest';
+import { buildTonnetzLattice, voiceMelodyNote } from '../music/tonnetz';
+import {
+  computeM4lPaneLayout,
+  computeViewportTransform,
+  latticeToScreen,
+  melodyNoteToRect,
+  type UiHitRegion,
+} from './hitTest';
 import { M4lController, type M4lEffect } from './m4lController';
 
 function noteEffects(effects: readonly M4lEffect[]): Array<{ pitch: number; velocity: number }> {
@@ -500,5 +506,437 @@ describe('M4lController', () => {
     const statusEffects = controller.setStatus('Created 16-note clip in slot 2.');
     expect(controller.getState().status).toBe('Created 16-note clip in slot 2.');
     expect(statusEffects.some((e) => e.type === 'redraw')).toBe(true);
+  });
+
+  it('transposes key C..B by rebuilding lattice, relabeling chords without mutating coordinates, and supports undo/redo', () => {
+    const controller = new M4lController();
+    expect(controller.getState().transpose).toBe(0);
+    expect(controller.getState().keyName).toBe('C');
+    expect(controller.getState().canUndo).toBe(false);
+
+    const effects = controller.setTranspose(7); // Key G
+    const stateG = controller.getState();
+
+    expect(stateG.transpose).toBe(7);
+    expect(stateG.keyName).toBe('G');
+    expect(stateG.progression.transpose).toBe(7);
+    expect(stateG.canUndo).toBe(true);
+    expect(controller.getLattice().nodeById.get('n:0,0')?.name).toBe('G');
+    expect(controller.getLattice().triangleById.get('t:0,0:M')?.label).toBe('G');
+    // Starter preset step 0 (Dm7 in C) becomes Am7 in G while keeping base target coords intact
+    expect(stateG.activeChord.label).toBe('Am7');
+    expect(stateG.progression.steps[0].targets).toEqual(STARTER_PRESETS[0].steps[0].targets);
+
+    // State out encodes v2 with k=7
+    const stateOut = effects.find((e) => e.type === 'state_out');
+    expect(stateOut).toBeDefined();
+    if (stateOut && stateOut.type === 'state_out') {
+      const decoded = decodeM4lState(stateOut.encoded);
+      expect(decoded.state?.progression.transpose).toBe(7);
+    }
+
+    // Wraparound nudgeTranspose across 11 -> 0 and 0 -> 11
+    controller.setTranspose(11);
+    expect(controller.getState().keyName).toBe('B');
+    controller.nudgeTranspose(1);
+    expect(controller.getState().transpose).toBe(0);
+    controller.nudgeTranspose(-1);
+    expect(controller.getState().transpose).toBe(11);
+
+    // Undo back to 0 -> 7 -> 0
+    controller.undo();
+    expect(controller.getState().transpose).toBe(0);
+    controller.undo();
+    expect(controller.getState().transpose).toBe(11);
+    controller.undo();
+    expect(controller.getState().transpose).toBe(7);
+    controller.undo();
+    expect(controller.getState().transpose).toBe(0);
+    expect(controller.getLattice().nodeById.get('n:0,0')?.name).toBe('C');
+    expect(controller.getState().activeChord.label).toBe('Dm7');
+    expect(controller.getState().canRedo).toBe(true);
+
+    controller.redo();
+    expect(controller.getState().transpose).toBe(7);
+    expect(controller.getLattice().nodeById.get('n:0,0')?.name).toBe('G');
+  });
+
+  it('drives 16th-tick fractional playback with tied melody notes, independent refcounting, transpose, and track mutes', () => {
+    const controller = new M4lController();
+    controller.clearProgression();
+    // Step 0: C (0.75b = 3 ticks -> [60, 64, 67]); Step 1: F (1.25b = 5 ticks -> [53, 57, 60])
+    controller.quickAddTarget({ kind: 'triangle', u: 0, v: 0, quality: 'M' });
+    controller.quickAddTarget({ kind: 'triangle', u: -1, v: 0, quality: 'M' });
+    controller.releaseAudition();
+    controller.setStepBeats(0, 0.75);
+    controller.setStepBeats(1, 1.25);
+
+    // Melody: C5 (72) at 0..0.5b (ticks 0..2), E4 (64) at 0.5..1.25b (ticks 2..5 — tied across tick 3 chord change!)
+    controller.toggleMelodyCell(0, 72, 0.5);
+    controller.toggleMelodyCell(0.5, 64, 0.75);
+    controller.releaseAudition();
+
+    controller.onLivePlaying(true);
+
+    // Tick 0: Step 0 chords [60,64,67] + Melody 72 ON
+    const t0 = controller.onLiveTick16(0);
+    expect(controller.getState().playingStepIndex).toBe(0);
+    expect(controller.getState().playingTick16).toBe(0);
+    expect(controller.getState().playheadBeat).toBe(0);
+    expect(noteEffects(t0)).toEqual([
+      { pitch: 60, velocity: 96 },
+      { pitch: 64, velocity: 96 },
+      { pitch: 67, velocity: 96 },
+      { pitch: 72, velocity: 96 },
+    ]);
+
+    // Tick 1: holds cleanly
+    expect(noteEffects(controller.onLiveTick16(1))).toEqual([]);
+    expect(controller.getState().playingTick16).toBe(1);
+    expect(controller.getState().playheadBeat).toBe(0.25);
+
+    // Tick 2: Melody 72 OFF, Melody 64 ON (Step 0 chord still holds 64 too!)
+    const t2 = controller.onLiveTick16(2);
+    expect(noteEffects(t2)).toEqual([
+      { pitch: 72, velocity: 0 },
+      { pitch: 64, velocity: 96 },
+    ]);
+
+    // Tick 3 (0.75b chord change C -> F): 60 & 67 release, 64 MUST STAY ON via melodyCounts, F [53,57,60] triggers!
+    const t3 = controller.onLiveTick16(3);
+    expect(controller.getState().playingStepIndex).toBe(1);
+    expect(noteEffects(t3)).toEqual([
+      { pitch: 60, velocity: 0 },
+      { pitch: 67, velocity: 0 },
+      { pitch: 53, velocity: 96 },
+      { pitch: 57, velocity: 96 },
+      { pitch: 60, velocity: 96 },
+    ]);
+    expect(controller.getState().heldPitches).toEqual([53, 57, 60, 64]);
+
+    // Tick 4: holds
+    expect(noteEffects(controller.onLiveTick16(4))).toEqual([]);
+
+    // Tick 5: tied melody 64 expires -> 64 OFF!
+    const t5 = controller.onLiveTick16(5);
+    expect(noteEffects(t5)).toEqual([{ pitch: 64, velocity: 0 }]);
+    expect(controller.getState().heldPitches).toEqual([53, 57, 60]);
+
+    // Tick 8: loop wrap -> Step 1 releases, Step 0 + Melody 72 re-trigger!
+    const t8 = controller.onLiveTick16(8);
+    expect(controller.getState().playingStepIndex).toBe(0);
+    expect(controller.getState().playingTick16).toBe(0);
+    expect(noteEffects(t8)).toEqual([
+      { pitch: 53, velocity: 0 },
+      { pitch: 57, velocity: 0 },
+      { pitch: 60, velocity: 0 },
+      { pitch: 60, velocity: 96 },
+      { pitch: 64, velocity: 96 },
+      { pitch: 67, velocity: 96 },
+      { pitch: 72, velocity: 96 },
+    ]);
+    controller.onLivePlaying(false);
+
+    // Transpose to G (7) + standalone 16th-tick playback + live mute release
+    controller.setTranspose(7);
+    controller.setTransportSync(false);
+    controller.toggleStandalonePlay();
+
+    const local0 = controller.onLocalTick16();
+    // In key G: C->G [55,59,62], C5(72)->G4(67)
+    expect(noteEffects(local0)).toEqual([
+      { pitch: 55, velocity: 96 },
+      { pitch: 59, velocity: 96 },
+      { pitch: 62, velocity: 96 },
+      { pitch: 67, velocity: 96 },
+    ]);
+
+    // Muting chords mid-playback immediately turns off chord notes while melody stays held
+    const muteChordsEffects = controller.toggleChordsMuted();
+    expect(controller.getState().chordsMuted).toBe(true);
+    expect(noteEffects(muteChordsEffects)).toEqual([
+      { pitch: 55, velocity: 0 },
+      { pitch: 59, velocity: 0 },
+      { pitch: 62, velocity: 0 },
+    ]);
+    expect(controller.getState().heldPitches).toEqual([67]);
+
+    // Muting melody mid-playback immediately turns off melody notes
+    const muteMelEffects = controller.toggleMelodyMuted();
+    expect(controller.getState().melodyMuted).toBe(true);
+    expect(noteEffects(muteMelEffects)).toEqual([{ pitch: 67, velocity: 0 }]);
+    expect(controller.getState().heldPitches).toEqual([]);
+  });
+
+  it('keeps back-to-back identical melody pitches separated with Note Off before re-attack', () => {
+    const controller = new M4lController();
+    controller.clearProgression();
+    controller.quickAddTarget({ kind: 'triangle', u: 0, v: 0, quality: 'M' });
+    controller.releaseAudition();
+    controller.toggleMelodyCell(0, 72, 0.5);
+    controller.toggleMelodyCell(0.5, 72, 0.5);
+    controller.releaseAudition();
+    controller.toggleChordsMuted();
+
+    controller.onLivePlaying(true);
+    expect(noteEffects(controller.onLiveTick16(0))).toEqual([{ pitch: 72, velocity: 96 }]);
+    expect(noteEffects(controller.onLiveTick16(1))).toEqual([]);
+    expect(noteEffects(controller.onLiveTick16(2))).toEqual([
+      { pitch: 72, velocity: 0 },
+      { pitch: 72, velocity: 96 },
+    ]);
+  });
+
+  it('synchronizes melody notes cleanly across fractional setStepBeats, adjustStepBeats, remove, duplicate, and move', () => {
+    const controller = new M4lController();
+    controller.clearProgression();
+    controller.quickAddTarget({ kind: 'triangle', u: 0, v: 0, quality: 'M' }); // 2b
+    controller.quickAddTarget({ kind: 'triangle', u: 1, v: 0, quality: 'M' }); // 2b
+    controller.toggleMelodyCell(0.5, 72, 0.5);
+    controller.toggleMelodyCell(2.5, 74, 0.5);
+
+    // Resize step 0 from 2b -> 1.5b via adjustStepBeats(-0.5) -> step 1 note shifts 2.5 -> 2.0
+    controller.adjustStepBeats(0, -0.25);
+    controller.adjustStepBeats(0, -0.25);
+    expect(controller.getState().progression.steps[0].beats).toBe(1.5);
+    expect(controller.getState().melody.map((n) => [n.startBeat, n.midi])).toEqual([
+      [0.5, 72],
+      [2, 74],
+    ]);
+
+    // Duplicate step 0 -> duplicates 72 into slot 1 (1.5..3.0), shifts 74 to 3.5
+    controller.duplicateStep(0);
+    expect(controller.getState().melody.map((n) => [n.startBeat, n.midi])).toEqual([
+      [0.5, 72],
+      [2, 72],
+      [3.5, 74],
+    ]);
+
+    // Remove step 0 -> removes first 72, shifts later notes left by 1.5b
+    controller.removeStep(0);
+    expect(controller.getState().melody.map((n) => [n.startBeat, n.midi])).toEqual([
+      [0.5, 72],
+      [2, 74],
+    ]);
+
+    // Move step 0 (1.5b, note at 0.5) right past step 1 (2b, note at 2) -> notes swap with their steps!
+    controller.moveStep(0, 1);
+    expect(controller.getState().melody.map((n) => [n.startBeat, n.midi])).toEqual([
+      [0.5, 74],
+      [2.5, 72],
+    ]);
+  });
+
+  it('supports entryMode melody vertex entry, + Rest cursor advance, Piano-Roll cell edits, and auto-generate melody', () => {
+    const controller = new M4lController();
+    controller.setTranspose(7); // G
+    controller.setViewMode('split');
+    controller.setEntryMode('melody');
+
+    // Click vertex n:0,0 (base C -> C5=72, voiced in G -> G4=67), advances cursor 0 -> 0.5
+    const v1 = controller.clickLatticeTarget({ kind: 'node', u: 0, v: 0 });
+    expect(noteEffects(v1)).toEqual([{ pitch: voiceMelodyNote(72, 7, 0), velocity: 96 }]);
+    expect(controller.getState().melodyCursorBeat).toBe(0.5);
+    expect(controller.getState().melody).toHaveLength(1);
+    expect(controller.getState().melody[0].midi).toBe(72);
+
+    // Insert rest advances cursor 0.5 -> 1.0 without adding note
+    controller.insertMelodyRest();
+    expect(controller.getState().melodyCursorBeat).toBe(1.0);
+    expect(controller.getState().melody).toHaveLength(1);
+
+    // Click vertex n:1,0 (base G -> G5=79, voiced in G -> D5=74) turns off previous audition 67 first
+    const v2 = controller.clickLatticeTarget({ kind: 'node', u: 1, v: 0 });
+    expect(noteEffects(v2)).toEqual([
+      { pitch: 67, velocity: 0 },
+      { pitch: 74, velocity: 96 },
+    ]);
+    expect(controller.getState().melody[1].startBeat).toBe(1.0);
+    expect(controller.getState().melody[1].midi).toBe(79);
+    expect(controller.getState().melodyCursorBeat).toBe(1.5);
+
+    // Adjust selected note duration +0.25 and remove
+    const noteId = controller.getState().selectedMelodyNoteId!;
+    controller.dispatchUiAction({ kind: 'set_melody_duration', noteId, delta: 0.25 });
+    expect(controller.getState().melody[1].durationBeats).toBe(0.75);
+    controller.dispatchUiAction({ kind: 'remove_melody_note', noteId });
+    expect(controller.getState().melody).toHaveLength(1);
+
+    // Auto-generate melody across style cycling + deterministic seed vs fresh variation
+    controller.cycleMelodyStyle(1);
+    expect(controller.getState().melodyStyle).toBe('arpeggio');
+    controller.generateMelody();
+    const firstGen = controller.getState().melody.map((n) => ({
+      startBeat: n.startBeat,
+      durationBeats: n.durationBeats,
+      midi: n.midi,
+    }));
+    expect(firstGen.length).toBeGreaterThan(0);
+
+    controller.generateMelody();
+    const secondGen = controller.getState().melody.map((n) => ({
+      startBeat: n.startBeat,
+      durationBeats: n.durationBeats,
+      midi: n.midi,
+    }));
+    expect(secondGen).not.toEqual(firstGen);
+
+    // Explicit seed is deterministic
+    controller.generateMelody('lyrical', 42);
+    const seed42A = controller.getState().melody.map((n) => [n.startBeat, n.midi]);
+    controller.generateMelody('lyrical', 42);
+    const seed42B = controller.getState().melody.map((n) => [n.startBeat, n.midi]);
+    expect(seed42A).toEqual(seed42B);
+
+    controller.clearMelody();
+    expect(controller.getState().melody).toEqual([]);
+
+    // Canvas click inside Melody Roll grid toggles cell, and in viewMode='melody' ignores lattice hits
+    controller.setViewMode('melody');
+    const layout = computeM4lPaneLayout(
+      controller.getLattice(),
+      860,
+      640,
+      'melody',
+      8,
+      0.5,
+      60,
+      24
+    );
+    const cellRect = melodyNoteToRect(1.5, 0.5, 72, layout.melodyGrid!)!;
+    controller.handleCanvasClick(
+      cellRect.x + 4,
+      cellRect.y + cellRect.height / 2,
+      computeViewportTransform(controller.getLattice(), 860, 640),
+      [],
+      false,
+      layout.melodyGrid
+    );
+    expect(controller.getState().melody).toHaveLength(1);
+    expect(controller.getState().melody[0].startBeat).toBe(1.5);
+    expect(controller.getState().melody[0].midi).toBe(72);
+  });
+
+  it('filters create_clip_payload by clipTarget (all, chords, melody) and emits notice when melody clip is empty', () => {
+    const controller = new M4lController();
+    controller.setTranspose(7); // Key G
+    controller.clearProgression();
+    controller.quickAddTarget({ kind: 'triangle', u: 0, v: 0, quality: 'M' }); // C -> G [55, 59, 62]
+    controller.releaseAudition();
+
+    // clipTarget='melody' with empty melody emits status notice and NO payload
+    controller.setClipTarget('melody');
+    const emptyMelClip = controller.triggerCreateClip();
+    expect(emptyMelClip.some((e) => e.type === 'create_clip_payload')).toBe(false);
+    expect(emptyMelClip.some((e) => e.type === 'status')).toBe(true);
+    expect(controller.getState().status.toLowerCase()).toContain('melody');
+
+    // Add a melody note C5 (72) -> voiced G4 (67)
+    controller.toggleMelodyCell(0, 72, 1);
+
+    // 'melody' exports only melody (1 note: pitch 67)
+    const melOnly = controller.triggerCreateClip();
+    const melPayload = melOnly.find((e) => e.type === 'create_clip_payload');
+    expect(melPayload?.type === 'create_clip_payload' && melPayload.payload.notes).toHaveLength(1);
+    if (melPayload?.type === 'create_clip_payload') {
+      expect(melPayload.payload.notes[0].pitch).toBe(67);
+    }
+
+    // 'chords' exports only chords (3 notes: [55, 59, 62])
+    controller.setClipTarget('chords');
+    const chordsOnly = controller.triggerCreateClip();
+    const chordsPayload = chordsOnly.find((e) => e.type === 'create_clip_payload');
+    if (chordsPayload?.type === 'create_clip_payload') {
+      expect(chordsPayload.payload.notes.map((n) => n.pitch)).toEqual([55, 59, 62]);
+    }
+
+    // 'all' exports chords + melody (4 notes total)
+    controller.cycleClipTarget(-1); // back to 'all' (chords -> all)
+    expect(controller.getState().clipTarget).toBe('all');
+    const allClip = controller.triggerCreateClip();
+    const allPayload = allClip.find((e) => e.type === 'create_clip_payload');
+    if (allPayload?.type === 'create_clip_payload') {
+      expect(allPayload.payload.notes.map((n) => n.pitch).sort((a, b) => a - b)).toEqual([
+        55, 59, 62, 67,
+      ]);
+    }
+  });
+
+  it('persists and restores v2 state including transpose, fractional beats, melody, clipTarget, and mutes', () => {
+    const controller = new M4lController();
+    controller.setTranspose(7);
+    controller.setStepBeats(0, 1.5);
+    controller.toggleMelodyCell(0.5, 72, 0.75);
+    controller.setClipTarget('melody');
+    controller.toggleChordsMuted();
+
+    const stateOutEffect = controller
+      .toggleMelodyMuted()
+      .find((e): e is Extract<M4lEffect, { type: 'state_out' }> => e.type === 'state_out');
+    expect(stateOutEffect).toBeDefined();
+
+    const fresh = new M4lController();
+    const restoreEffects = fresh.restoreSerializedState(stateOutEffect!.encoded);
+    expect(restoreEffects.some((e) => e.type === 'state_out')).toBe(false);
+
+    const restored = fresh.getState();
+    expect(restored.transpose).toBe(7);
+    expect(restored.keyName).toBe('G');
+    expect(fresh.getLattice().nodeById.get('n:0,0')?.name).toBe('G');
+    expect(restored.progression.steps[0].beats).toBe(1.5);
+    expect(restored.melody).toHaveLength(1);
+    expect(restored.melody[0].startBeat).toBe(0.5);
+    expect(restored.melody[0].durationBeats).toBe(0.75);
+    expect(restored.clipTarget).toBe('melody');
+    expect(restored.chordsMuted).toBe(true);
+    expect(restored.melodyMuted).toBe(true);
+  });
+
+  it('handles 0.25b/3b steps, quick beat cycling, rewind flush, non-loop standalone stop, and melodyMuted audition suppression', () => {
+    const controller = new M4lController();
+    controller.clearProgression();
+    controller.quickAddTarget({ kind: 'triangle', u: 0, v: 0, quality: 'M' });
+    controller.quickAddTarget({ kind: 'triangle', u: 1, v: 0, quality: 'M' });
+    controller.releaseAudition();
+
+    // Quick beat cycle over QUICK_STEP_BEATS: 2 -> 3 -> 4 -> 6 -> 8 -> 0.5 -> 1 -> 1.5
+    controller.dispatchUiAction({ kind: 'cycle_step_beats', stepIndex: 0, quick: true });
+    expect(controller.getState().progression.steps[0].beats).toBe(3);
+    controller.setStepBeats(1, 0.25);
+    expect(controller.getState().progression.steps[1].beats).toBe(0.25);
+
+    // Melody muted suppresses audition on vertex entry & cell toggle while still editing melody
+    controller.setMelodyMuted(true);
+    controller.setEntryMode('melody');
+    const mutedEntry = controller.clickLatticeTarget({ kind: 'node', u: 0, v: 0 });
+    expect(noteEffects(mutedEntry)).toEqual([]);
+    expect(controller.getState().melody).toHaveLength(1);
+    expect(controller.getState().melodyCursorBeat).toBe(0.5);
+
+    // Live rewind (tick 12 -> tick 0) cleanly flushes active notes and restarts step 0
+    controller.setMelodyMuted(false);
+    controller.onLivePlaying(true);
+    controller.onLiveTick16(12); // inside step 1 (3.0b = tick 12)
+    expect(controller.getState().playingStepIndex).toBe(1);
+    const rewound = controller.onLiveTick16(0);
+    expect(controller.getState().playingStepIndex).toBe(0);
+    expect(noteEffects(rewound)).toContainEqual({ pitch: 60, velocity: 96 });
+    controller.onLivePlaying(false);
+
+    // Standalone 16th-tick non-loop stops cleanly after totalTicks (3.25b = 13 ticks)
+    controller.setLoop(false);
+    controller.setTransportSync(false);
+    controller.toggleStandalonePlay();
+    for (let t = 0; t < 13; t++) {
+      controller.onLocalTick16(1);
+      expect(controller.getState().standalonePlaying).toBe(true);
+    }
+    const endEffects = controller.onLocalTick16(1); // tick 13 === totalTicks -> stops!
+    expect(controller.getState().standalonePlaying).toBe(false);
+    expect(controller.getState().playingStepIndex).toBeNull();
+    expect(controller.getState().playingTick16).toBeNull();
+    expect(endEffects.some((e) => e.type === 'standalone_transport' && e.active === false)).toBe(
+      true
+    );
   });
 });

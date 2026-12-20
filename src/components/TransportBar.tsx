@@ -1,3 +1,4 @@
+import { PITCH_NAMES } from '../music/tonnetz';
 import type { OctaveOffset } from '../music/types';
 
 export interface TransportBarProps {
@@ -7,11 +8,14 @@ export interface TransportBarProps {
   bpm: number;
   volume: number;
   octave: OctaveOffset;
+  transpose: number;
   onTogglePlay: () => void;
   onToggleLoop: () => void;
   onBpmChange: (bpm: number) => void;
   onVolumeChange: (volume: number) => void;
   onOctaveChange: (octave: OctaveOffset) => void;
+  onTransposeChange: (transpose: number) => void;
+  onNudgeTranspose: (delta: number) => void;
 }
 
 const OCTAVE_OPTIONS: readonly OctaveOffset[] = [-1, 0, 1];
@@ -23,11 +27,14 @@ export function TransportBar({
   bpm,
   volume,
   octave,
+  transpose,
   onTogglePlay,
   onToggleLoop,
   onBpmChange,
   onVolumeChange,
   onOctaveChange,
+  onTransposeChange,
+  onNudgeTranspose,
 }: TransportBarProps) {
   return (
     <div className="transport-bar">
@@ -93,6 +100,42 @@ export function TransportBar({
               {opt > 0 ? `+${opt}` : String(opt)}
             </button>
           ))}
+        </div>
+
+        <div className="key-control">
+          <label htmlFor="key-transpose-select" className="octave-label">
+            Key
+          </label>
+          <button
+            type="button"
+            className="btn btn-oct"
+            aria-label="Transpose -1 semitone"
+            title="Transpose down 1 semitone"
+            onClick={() => onNudgeTranspose(-1)}
+          >
+            -1
+          </button>
+          <select
+            id="key-transpose-select"
+            className="control-select key-select"
+            value={transpose}
+            onChange={(e) => onTransposeChange(Number(e.target.value))}
+          >
+            {PITCH_NAMES.map((name, pc) => (
+              <option key={name} value={pc}>
+                {name}
+              </option>
+            ))}
+          </select>
+          <button
+            type="button"
+            className="btn btn-oct"
+            aria-label="Transpose +1 semitone"
+            title="Transpose up 1 semitone"
+            onClick={() => onNudgeTranspose(1)}
+          >
+            +1
+          </button>
         </div>
       </div>
     </div>

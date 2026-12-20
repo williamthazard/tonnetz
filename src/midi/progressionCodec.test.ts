@@ -2,6 +2,7 @@ import { describe, expect, it } from 'vitest';
 import { STARTER_PRESETS } from '../music/presets';
 import { describeTargets } from '../music/chords';
 import { buildProgressionNoteEvents } from '../music/noteEvents';
+import { buildTonnetzLattice } from '../music/tonnetz';
 import {
   type M4lPersistedState,
   decodeM4lState,
@@ -112,7 +113,18 @@ describe('M4L state codec (encodeM4lState / decodeM4lState)', () => {
 
     const decoded = decodeM4lState(encoded);
     expect(decoded.error).toBeNull();
-    expect(decoded.state).toEqual(invertedState);
+    expect(decoded.state).toEqual({
+      ...invertedState,
+      version: 2,
+      clipTarget: 'all',
+      chordsMuted: false,
+      melodyMuted: false,
+      progression: {
+        ...invertedState.progression,
+        transpose: 0,
+        melody: [],
+      },
+    });
 
     // Explicitly verify mixed [node, triangle] order and bass-anchor voicing survived
     expect(decoded.state?.progression.steps[0].targets).toEqual([
@@ -137,7 +149,18 @@ describe('M4L state codec (encodeM4lState / decodeM4lState)', () => {
     const encodedPreset = encodeM4lState(presetState);
     const decodedPreset = decodeM4lState(encodedPreset);
     expect(decodedPreset.error).toBeNull();
-    expect(decodedPreset.state).toEqual(presetState);
+    expect(decodedPreset.state).toEqual({
+      ...presetState,
+      version: 2,
+      clipTarget: 'all',
+      chordsMuted: false,
+      melodyMuted: false,
+      progression: {
+        ...presetState.progression,
+        transpose: 0,
+        melody: [],
+      },
+    });
 
     const emptyStepsState: M4lPersistedState = {
       version: 1,
@@ -154,16 +177,169 @@ describe('M4L state codec (encodeM4lState / decodeM4lState)', () => {
     };
     const decodedEmpty = decodeM4lState(encodeM4lState(emptyStepsState));
     expect(decodedEmpty.error).toBeNull();
-    expect(decodedEmpty.state).toEqual(emptyStepsState);
+    expect(decodedEmpty.state).toEqual({
+      ...emptyStepsState,
+      version: 2,
+      clipTarget: 'all',
+      chordsMuted: false,
+      melodyMuted: false,
+      progression: {
+        ...emptyStepsState.progression,
+        transpose: 0,
+        melody: [],
+      },
+    });
+  });
+
+  it('decodes crafted legacy v: 1 Base64URL blobs with v2 defaults', () => {
+    const v1WirePayload = {
+      v: 1,
+      id: 'legacy-als-1',
+      n: 'Legacy v1 Loop',
+      b: 104,
+      o: 0,
+      p: false,
+      s: [
+        {
+          i: 'legacy-s0',
+          d: 2,
+          t: [
+            ['n', 0, 1],
+            ['t', 0, 0, 'M'],
+          ],
+        },
+        {
+          i: 'legacy-s1',
+          d: 4,
+          t: [['t', 1, 0, 'M']],
+        },
+      ],
+      vel: 92,
+      lp: true,
+      ts: false,
+    };
+    const legacyEncoded = nativeBytesToBase64Url(
+      new TextEncoder().encode(JSON.stringify(v1WirePayload))
+    );
+
+    const decoded = decodeM4lState(legacyEncoded);
+    expect(decoded.error).toBeNull();
+    expect(decoded.state).not.toBeNull();
+    expect(decoded.state?.progression.transpose).toBe(0);
+    expect(decoded.state?.progression.melody).toEqual([]);
+    expect(decoded.state?.clipTarget).toBe('all');
+    expect(decoded.state?.chordsMuted).toBe(false);
+    expect(decoded.state?.melodyMuted).toBe(false);
+    expect(decoded.state?.progression.steps).toEqual([
+      {
+        id: 'legacy-s0',
+        beats: 2,
+        targets: [
+          { kind: 'node', u: 0, v: 1 },
+          { kind: 'triangle', u: 0, v: 0, quality: 'M' },
+        ],
+      },
+      {
+        id: 'legacy-s1',
+        beats: 4,
+        targets: [{ kind: 'triangle', u: 1, v: 0, quality: 'M' }],
+      },
+    ]);
+
+    // Legacy v: 1 payload still rejects non-v1 beat length 3
+    const legacyBadBeat = nativeBytesToBase64Url(
+      new TextEncoder().encode(
+        JSON.stringify({
+          ...v1WirePayload,
+          s: [{ i: 'bad-s0', d: 3, t: [['t', 0, 0, 'M']] }],
+        })
+      )
+    );
+    expect(decodeM4lState(legacyBadBeat).state).toBeNull();
+  });
+
+  it('round-trips full v2 state with transpose, fractional beats, mixed targets, tied melody notes, and M4L flags', () => {
+    const v2State: M4lPersistedState = {
+      version: 2,
+      velocity: 105,
+      loop: true,
+      transportSync: false,
+      clipTarget: 'melody',
+      chordsMuted: true,
+      melodyMuted: false,
+      progression: {
+        id: 'v2-full-roundtrip',
+        name: 'G Fractional Tied Melody',
+        bpm: 116,
+        octave: 0,
+        isPreset: false,
+        transpose: 7,
+        steps: [
+          {
+            id: 's0',
+            beats: 0.25,
+            targets: [
+              { kind: 'node', u: 0, v: 1 },
+              { kind: 'triangle', u: 0, v: 0, quality: 'M' },
+            ],
+          },
+          {
+            id: 's1',
+            beats: 0.75,
+            targets: [{ kind: 'triangle', u: 1, v: 0, quality: 'M' }],
+          },
+          {
+            id: 's2',
+            beats: 1.5,
+            targets: [{ kind: 'triangle', u: -1, v: 1, quality: 'm' }],
+          },
+          {
+            id: 's3',
+            beats: 3,
+            targets: [{ kind: 'triangle', u: -1, v: 0, quality: 'M' }],
+          },
+          {
+            id: 's4',
+            beats: 6,
+            targets: [{ kind: 'triangle', u: 0, v: 0, quality: 'M' }],
+          },
+        ],
+        melody: [
+          { id: 'mel-0-72', startBeat: 0, durationBeats: 0.75, midi: 72, velocity: 112 },
+          { id: 'mel-3-76', startBeat: 0.75, durationBeats: 1.5, midi: 76 },
+          { id: 'mel-20-79', startBeat: 5, durationBeats: 6.5, midi: 79, velocity: 88 },
+        ],
+      },
+    };
+
+    const encoded = encodeM4lState(v2State);
+    expect(encoded).toMatch(/^[A-Za-z0-9_-]+$/);
+    expect(encoded.length).toBeLessThanOrEqual(30000);
+
+    // Works identically regardless of whether caller passes canonical or transposed lattice
+    const decodedDefaultLattice = decodeM4lState(encoded);
+    expect(decodedDefaultLattice.error).toBeNull();
+    expect(decodedDefaultLattice.state).toEqual(v2State);
+
+    const decodedTransposedLattice = decodeM4lState(encoded, buildTonnetzLattice(7));
+    expect(decodedTransposedLattice.error).toBeNull();
+    expect(decodedTransposedLattice.state).toEqual(v2State);
   });
 
   it('rejects corrupted strings, wrong version, out-of-bounds values, and invalid steps without throwing', () => {
     const validState: M4lPersistedState = {
-      version: 1,
-      progression: STARTER_PRESETS[0],
+      version: 2,
+      progression: {
+        ...STARTER_PRESETS[0],
+        transpose: 0,
+        melody: [{ id: 'mel-0-72', startBeat: 0, durationBeats: 1, midi: 72 }],
+      },
       velocity: 96,
       loop: true,
       transportSync: true,
+      clipTarget: 'all',
+      chordsMuted: false,
+      melodyMuted: false,
     };
     const nativeEncoder = new TextEncoder();
     const validRaw = JSON.parse(
@@ -184,7 +360,7 @@ describe('M4L state codec (encodeM4lState / decodeM4lState)', () => {
       nativeBytesToBase64Url(new Uint8Array([0xff, 0xfe, 0xfd])), // valid base64url, invalid UTF-8
       nativeBytesToBase64Url(nativeEncoder.encode('{not valid json')),
       reencodeRaw((obj) => {
-        obj.v = 2;
+        obj.v = 3;
       }),
       reencodeRaw((obj) => {
         obj.n = '   ';
@@ -215,7 +391,66 @@ describe('M4L state codec (encodeM4lState / decodeM4lState)', () => {
       }),
       reencodeRaw((obj) => {
         const steps = obj.s as Array<Record<string, unknown>>;
-        steps[0].d = 3;
+        steps[0].d = 0.1;
+      }),
+      reencodeRaw((obj) => {
+        const steps = obj.s as Array<Record<string, unknown>>;
+        steps[0].d = 0;
+      }),
+      reencodeRaw((obj) => {
+        const steps = obj.s as Array<Record<string, unknown>>;
+        steps[0].d = 16.25;
+      }),
+      reencodeRaw((obj) => {
+        obj.k = -1;
+      }),
+      reencodeRaw((obj) => {
+        obj.k = 12;
+      }),
+      reencodeRaw((obj) => {
+        obj.k = 1.5;
+      }),
+      reencodeRaw((obj) => {
+        obj.k = 'G';
+      }),
+      reencodeRaw((obj) => {
+        obj.m = [[0, 2, -1]];
+      }),
+      reencodeRaw((obj) => {
+        obj.m = [[0, 2, 128]];
+      }),
+      reencodeRaw((obj) => {
+        obj.m = [[0.1, 2, 60]];
+      }),
+      reencodeRaw((obj) => {
+        obj.m = [[0, 0.1, 60]];
+      }),
+      reencodeRaw((obj) => {
+        obj.m = [[0, 0, 60]];
+      }),
+      reencodeRaw((obj) => {
+        obj.m = [[0, -2, 60]];
+      }),
+      reencodeRaw((obj) => {
+        obj.m = [[-1, 2, 60]];
+      }),
+      reencodeRaw((obj) => {
+        obj.m = [[0, 2, 60, 0]];
+      }),
+      reencodeRaw((obj) => {
+        obj.m = [[0, 2, 60, 128]];
+      }),
+      reencodeRaw((obj) => {
+        obj.m = 'not-an-array';
+      }),
+      reencodeRaw((obj) => {
+        obj.ct = 'bass';
+      }),
+      reencodeRaw((obj) => {
+        obj.cm = 1;
+      }),
+      reencodeRaw((obj) => {
+        obj.mm = 'false';
       }),
       reencodeRaw((obj) => {
         obj.o = 2;

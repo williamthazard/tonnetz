@@ -1,12 +1,14 @@
 import { describe, expect, it, vi } from 'vitest';
 import { encodeM4lState } from '../midi/progressionCodec';
 import { STARTER_PRESETS } from '../music/presets';
-import { buildTonnetzLattice } from '../music/tonnetz';
+import { buildTonnetzLattice, voiceMelodyNote } from '../music/tonnetz';
 import { installEs5Polyfills } from './es5Polyfills';
 import {
+  computeM4lPaneLayout,
   computeViewportTransform,
   findHitRegion,
   latticeToScreen,
+  melodyNoteToRect,
   type UiActionHit,
   type UiHitRegion,
 } from './hitTest';
@@ -879,6 +881,260 @@ describe('mgraphicsRenderer', () => {
     expect(invalidRes.width).toBe(860);
     expect(invalidRes.height).toBe(640);
   });
+
+  it.each([
+    { viewMode: 'lattice' as const, width: 860, height: 640 },
+    { viewMode: 'lattice' as const, width: 640, height: 500 },
+    { viewMode: 'lattice' as const, width: 440, height: 340 },
+    { viewMode: 'split' as const, width: 860, height: 640 },
+    { viewMode: 'split' as const, width: 640, height: 500 },
+    { viewMode: 'split' as const, width: 440, height: 340 },
+    { viewMode: 'melody' as const, width: 860, height: 640 },
+    { viewMode: 'melody' as const, width: 640, height: 500 },
+    { viewMode: 'melody' as const, width: 440, height: 340 },
+  ])(
+    'renders $viewMode view at $width×$height with v2 controls, fractional steppers, and disjoint visual-matched hit regions without text_extents',
+    ({ viewMode, width, height }) => {
+      const controller = new M4lController(lattice);
+      controller.setStepBeats(0, 1.5);
+      controller.generateMelody('lyrical', 7);
+      const firstNote = controller.getState().melody[0];
+      expect(firstNote).toBeDefined();
+      controller.selectMelodyNote(firstNote.id);
+      controller.setViewMode(viewMode);
+      controller.onLivePlaying(true);
+      controller.onLiveTick16(3);
+
+      const state = controller.getState();
+      const { mg, record } = createStrictSpyMgraphics();
+      const regionsOut: UiHitRegion[] = [];
+
+      const res = renderM4lLattice(mg, state, width, height, regionsOut, controller.getLattice(), 0);
+
+      expect(record.textExtentsCalls).toBe(0);
+      expect(res.regions).toEqual(regionsOut);
+
+      // Lattice presence vs omission per view mode
+      if (viewMode === 'melody') {
+        expect(record.polygons).toHaveLength(0);
+        expect(record.arcs).toHaveLength(0);
+      } else {
+        expect(record.polygons.length).toBeGreaterThanOrEqual(52);
+        expect(record.arcs.length).toBeGreaterThanOrEqual(37);
+      }
+
+      // All hit regions stay inside canvas, have positive size, never overlap, round-trip, and match drawn rectangles
+      for (let i = 0; i < res.regions.length; i++) {
+        const r = res.regions[i];
+        expect(r.width).toBeGreaterThan(0);
+        expect(r.height).toBeGreaterThan(0);
+        expect(r.x).toBeGreaterThanOrEqual(0);
+        expect(r.y).toBeGreaterThanOrEqual(0);
+        expect(r.x + r.width).toBeLessThanOrEqual(width);
+        expect(r.y + r.height).toBeLessThanOrEqual(height);
+
+        const hit = findHitRegion(r.x + r.width / 2, r.y + r.height / 2, res.regions);
+        expect(hit?.id).toBe(r.id);
+
+        if (width >= 640 && r.label && r.y < 56) {
+          expect(r.width).toBeGreaterThanOrEqual(r.label.length * 7);
+        }
+
+        const matchedRect = record.rectangles.some(
+          (drawn) =>
+            Math.abs(drawn.x - r.x) < 0.6 &&
+            Math.abs(drawn.y - r.y) < 0.6 &&
+            Math.abs(drawn.width - r.width) < 0.6 &&
+            Math.abs(drawn.height - r.height) < 0.6
+        );
+        expect(matchedRect, `HitRegion ${r.id} missing matching visual rect`).toBe(true);
+
+        for (let j = i + 1; j < res.regions.length; j++) {
+          expect(
+            regionsOverlap(r, res.regions[j]),
+            `Regions ${r.id} and ${res.regions[j].id} overlap in ${viewMode} @ ${width}x${height}`
+          ).toBe(false);
+        }
+      }
+
+      // Required v2 global controls present in all 3 views
+      expect(
+        res.regions.some((r) => r.action.kind === 'cycle_transpose' && r.action.direction === -1)
+      ).toBe(true);
+      expect(
+        res.regions.some((r) => r.action.kind === 'cycle_transpose' && r.action.direction === 1)
+      ).toBe(true);
+      expect(
+        res.regions.some((r) => r.action.kind === 'set_view_mode' && r.action.viewMode === 'lattice')
+      ).toBe(true);
+      expect(
+        res.regions.some((r) => r.action.kind === 'set_view_mode' && r.action.viewMode === 'split')
+      ).toBe(true);
+      expect(
+        res.regions.some((r) => r.action.kind === 'set_view_mode' && r.action.viewMode === 'melody')
+      ).toBe(true);
+      expect(res.regions.some((r) => r.action.kind === 'undo')).toBe(true);
+      expect(res.regions.some((r) => r.action.kind === 'redo')).toBe(true);
+      expect(
+        res.regions.some((r) => r.action.kind === 'set_entry_mode' && r.action.entryMode === 'chords')
+      ).toBe(true);
+      expect(
+        res.regions.some((r) => r.action.kind === 'set_entry_mode' && r.action.entryMode === 'melody')
+      ).toBe(true);
+      expect(res.regions.some((r) => r.action.kind === 'insert_melody_rest')).toBe(true);
+      expect(
+        res.regions.some((r) => r.action.kind === 'set_clip_target' && r.action.clipTarget === 'all')
+      ).toBe(true);
+      expect(
+        res.regions.some((r) => r.action.kind === 'set_clip_target' && r.action.clipTarget === 'chords')
+      ).toBe(true);
+      expect(
+        res.regions.some((r) => r.action.kind === 'set_clip_target' && r.action.clipTarget === 'melody')
+      ).toBe(true);
+      expect(res.regions.some((r) => r.action.kind === 'toggle_mute_chords')).toBe(true);
+      expect(res.regions.some((r) => r.action.kind === 'toggle_mute_melody')).toBe(true);
+      expect(
+        res.regions.some(
+          (r) =>
+            r.action.kind === 'adjust_step_beats' &&
+            r.action.stepIndex === 0 &&
+            r.action.delta === -0.25
+        )
+      ).toBe(true);
+      expect(
+        res.regions.some(
+          (r) =>
+            r.action.kind === 'adjust_step_beats' &&
+            r.action.stepIndex === 0 &&
+            r.action.delta === 0.25
+        )
+      ).toBe(true);
+
+      // Melody Roll toolbar regions only in split and melody views
+      const hasMelodyGen = res.regions.some((r) => r.action.kind === 'generate_melody');
+      if (viewMode === 'lattice') {
+        expect(hasMelodyGen).toBe(false);
+      } else {
+        expect(hasMelodyGen).toBe(true);
+        expect(res.regions.some((r) => r.action.kind === 'cycle_melody_style')).toBe(true);
+        expect(res.regions.some((r) => r.action.kind === 'cycle_melody_grid')).toBe(true);
+        expect(
+          res.regions.some(
+            (r) => r.action.kind === 'shift_melody_octave' && r.action.delta === -1
+          )
+        ).toBe(true);
+        expect(
+          res.regions.some(
+            (r) => r.action.kind === 'shift_melody_octave' && r.action.delta === 1
+          )
+        ).toBe(true);
+        expect(res.regions.some((r) => r.action.kind === 'clear_melody')).toBe(true);
+        expect(
+          res.regions.some((r) => r.action.kind === 'set_melody_duration' && (r.action.delta ?? 0) < 0)
+        ).toBe(true);
+        expect(
+          res.regions.some((r) => r.action.kind === 'set_melody_duration' && (r.action.delta ?? 0) > 0)
+        ).toBe(true);
+        expect(res.regions.some((r) => r.action.kind === 'remove_melody_note')).toBe(true);
+      }
+    }
+  );
+
+  it.each(['split', 'melody'] as const)(
+    'renders transposed G3..F#5 pitch labels, chord-context bands, chord-tone cells, note bars, cursors, and offscreen note indicator in %s view',
+    (viewMode) => {
+      const controller = new M4lController();
+      controller.clearProgression();
+      controller.quickAddTarget({ kind: 'triangle', u: 0, v: 0, quality: 'M' }); // C -> G when transposed
+      controller.quickAddTarget({ kind: 'triangle', u: 1, v: 0, quality: 'M' }); // G -> D when transposed
+      controller.setStepBeats(0, 0.75);
+      controller.setStepBeats(1, 1.25);
+      controller.setTranspose(7); // Key G
+      controller.toggleMelodyCell(0, 48, 0.5); // Offscreen below C4..B5
+      controller.toggleMelodyCell(0.5, 72, 0.75); // C5 -> G4 inside visible window
+      controller.setMelodyCursorBeat(1.0);
+      controller.onLivePlaying(true);
+      controller.onLiveTick16(3); // playheadBeat = 0.75
+      controller.setViewMode(viewMode);
+
+      const state = controller.getState();
+      const { mg, record } = createStrictSpyMgraphics();
+      const gLattice = controller.getLattice();
+      const width = 640;
+      const height = 500;
+      renderM4lLattice(mg, state, width, height, undefined, gLattice);
+
+      expect(record.textExtentsCalls).toBe(0);
+
+      // Transposed step cards & fractional beat badges
+      expect(record.texts.some((t) => t.text === 'G')).toBe(true);
+      expect(record.texts.some((t) => t.text === 'D')).toBe(true);
+      expect(record.texts.some((t) => t.text === '0.75b')).toBe(true);
+      expect(record.texts.some((t) => t.text === '1.25b')).toBe(true);
+
+      // Transposed Melody Roll pitch labels G3..F#5
+      expect(record.texts.some((t) => t.text === 'G3')).toBe(true);
+      expect(record.texts.some((t) => t.text === 'F#5')).toBe(true);
+
+      const paneLayout = computeM4lPaneLayout(gLattice, width, height, viewMode, 2.0, 0.5, 60, 24);
+      const grid = paneLayout.melodyGrid!;
+      const toolbar = paneLayout.melodyToolbarRect!;
+
+      // Chord-context header band above gridY renders transposed chords
+      const bandTexts = record.texts.filter(
+        (t) => t.y > toolbar.y + toolbar.height && t.y < grid.gridY && t.x >= grid.gridX - 2
+      );
+      expect(bandTexts.some((t) => t.text.includes('G'))).toBe(true);
+      expect(bandTexts.some((t) => t.text.includes('D'))).toBe(true);
+
+      // Visible note bar aligned with melodyNoteToRect(0.5, 0.75, 72, grid)
+      const expectedNoteRect = melodyNoteToRect(0.5, 0.75, 72, grid)!;
+      const renderedNoteBar = record.rectangles.find(
+        (r) =>
+          Math.abs(r.x - expectedNoteRect.x) <= 2 &&
+          Math.abs(r.width - expectedNoteRect.width) <= 3 &&
+          r.y >= expectedNoteRect.y - 1 &&
+          r.y <= expectedNoteRect.y + expectedNoteRect.height
+      );
+      expect(renderedNoteBar).toBeDefined();
+
+      // Chord-tone/root shaded rectangles inside grid
+      const shadedCells = record.rectangles.filter(
+        (r) =>
+          r.x >= grid.gridX - 0.5 &&
+          r.x + r.width <= grid.gridX + grid.gridWidth + 0.5 &&
+          r.y >= grid.gridY - 0.5 &&
+          r.y + r.height <= grid.gridY + grid.gridHeight + 0.5 &&
+          r.width > 10
+      );
+      expect(shadedCells.length).toBeGreaterThanOrEqual(4);
+
+      // Playhead cursor line (0.75 / 2.0 = 0.375) and entry cursor line (1.0 / 2.0 = 0.5)
+      const playX = grid.gridX + (0.75 / 2.0) * grid.gridWidth;
+      const cursorX = grid.gridX + (1.0 / 2.0) * grid.gridWidth;
+      const hasVerticalLineAt = (targetX: number) =>
+        record.polylines.some(
+          (line) =>
+            line.points.length >= 2 &&
+            Math.abs(line.points[0].x - targetX) < 1.0 &&
+            Math.abs(line.points[line.points.length - 1].x - targetX) < 1.0 &&
+            Math.abs(line.points[0].y - grid.gridY) < 1.0 &&
+            Math.abs(line.points[line.points.length - 1].y - (grid.gridY + grid.gridHeight)) < 1.0
+        );
+      expect(hasVerticalLineAt(playX)).toBe(true);
+      expect(hasVerticalLineAt(cursorX)).toBe(true);
+
+      // Offscreen note indicator shown in toolbar
+      expect(
+        record.texts.some(
+          (t) =>
+            t.y >= toolbar.y &&
+            t.y <= toolbar.y + toolbar.height + 4 &&
+            (t.text.includes('off') || t.text.includes('▼1'))
+        )
+      ).toBe(true);
+    }
+  );
 });
 
 describe('uiEntry and lomEntry', () => {
@@ -961,7 +1217,7 @@ describe('uiEntry and lomEntry', () => {
     bridge.cmd_play(1);
     expect(outletMessages).toContainEqual([0, ['bpm_out', 120]]);
     expect(outletMessages).toContainEqual([0, ['play_out', 'set', 1]]);
-    expect(outletMessages).toContainEqual([0, ['metro_ms', 500]]);
+    expect(outletMessages).toContainEqual([0, ['metro_ms', 125]]);
     expect(outletMessages).toContainEqual([0, ['metro_out', 1]]);
 
     // Create clip emits serialized clip_create payload
@@ -1463,7 +1719,7 @@ describe('uiEntry and lomEntry', () => {
     outletMessages.length = 0;
     bridge.live_tempo(150);
     expect(outletMessages).toContainEqual([0, ['bpm_out', 150]]);
-    expect(outletMessages).toContainEqual([0, ['metro_ms', 400]]);
+    expect(outletMessages).toContainEqual([0, ['metro_ms', 100]]);
     expect(
       outletMessages.some(([, m]) => Array.isArray(m) && m[0] === 'metro_out')
     ).toBe(false);
@@ -1500,5 +1756,265 @@ describe('uiEntry and lomEntry', () => {
     });
     expect(() => frozenBridge.sync_window()).not.toThrow();
     expect(frozenBridge.getRegions().every((r) => r.x + r.width <= 700)).toBe(true);
+  });
+
+  it('supports Host Bridge v2 selectors (live_tick16, tick16_step, local_tick16, msg_int/float, transpose, view/entry/clip_target, mutes, melody, undo/redo) and split-view hit routing', () => {
+    const { mg } = createStrictSpyMgraphics();
+    const outletMessages: Array<[number, unknown]> = [];
+    const bridge = createTonnetzUiBridge({
+      mgraphics: mg,
+      outlet: (idx, msg) => outletMessages.push([idx, msg]),
+      initialWidth: 860,
+      initialHeight: 640,
+    });
+
+    // loadbang emits v2 parameter sync 'set' values + 16th-note metro_ms (96 BPM -> 156ms)
+    outletMessages.length = 0;
+    bridge.loadbang();
+    expect(outletMessages).toContainEqual([0, ['transpose_out', 'set', 0]]);
+    expect(outletMessages).toContainEqual([0, ['clip_target_out', 'set', 0]]);
+    expect(outletMessages).toContainEqual([0, ['mute_chords_out', 'set', 0]]);
+    expect(outletMessages).toContainEqual([0, ['mute_melody_out', 'set', 0]]);
+    expect(outletMessages).toContainEqual([0, ['metro_ms', 156]]);
+
+    // cmd_transpose(7) -> Key G, updates lattice & emits transpose_out set 7 + state_out
+    outletMessages.length = 0;
+    bridge.cmd_transpose(7);
+    expect(bridge.getState().transpose).toBe(7);
+    expect(bridge.getState().keyName).toBe('G');
+    expect(bridge.getController().getLattice().nodeById.get('n:0,0')?.name).toBe('G');
+    expect(outletMessages).toContainEqual([0, ['transpose_out', 'set', 7]]);
+    expect(outletMessages).toContainEqual([0, ['chord_out', 'set', 'Am7']]);
+    expect(outletMessages.some(([, m]) => Array.isArray(m) && m[0] === 'state_out')).toBe(true);
+
+    // cmd_view_mode('split'), cmd_entry_mode('melody'), split-view lattice vertex click & Melody Roll cell click
+    bridge.cmd_view_mode('split');
+    bridge.cmd_entry_mode('melody');
+    expect(bridge.getState().viewMode).toBe('split');
+    expect(bridge.getState().entryMode).toBe('melody');
+    bridge.paint();
+
+    const gLattice = bridge.getController().getLattice();
+    const splitLayout = computeM4lPaneLayout(gLattice, 860, 640, 'split', 8, 0.5, 60, 24);
+    const originNode = gLattice.nodeById.get('n:0,0')!;
+    const splitNodePos = latticeToScreen(originNode.x, originNode.y, splitLayout.latticeTransform!);
+
+    outletMessages.length = 0;
+    bridge.onclick(splitNodePos.x, splitNodePos.y);
+    expect(bridge.getState().melody).toHaveLength(1);
+    expect(bridge.getState().melody[0].midi).toBe(72);
+    expect(bridge.getState().melodyCursorBeat).toBe(0.5);
+    expect(outletMessages).toContainEqual([0, ['note', voiceMelodyNote(72, 7, 0), 96]]);
+
+    // +Rest advances cursor
+    bridge.cmd_insert_melody_rest();
+    expect(bridge.getState().melodyCursorBeat).toBe(1.0);
+
+    // Click inside Melody Roll grid toggles cell at (1.5b, 74)
+    const cellRect = melodyNoteToRect(1.5, 0.5, 74, splitLayout.melodyGrid!)!;
+    bridge.onclick(cellRect.x + 2, cellRect.y + cellRect.height / 2);
+    expect(bridge.getState().melody.some((n) => n.startBeat === 1.5 && n.midi === 74)).toBe(true);
+
+    // Style, Grid, Octave, Generate, Clear, Undo, Redo
+    bridge.cmd_melody_style('arpeggio');
+    bridge.cmd_melody_grid(0.25);
+    bridge.cmd_melody_octave(1);
+    expect(bridge.getState().melodyStyle).toBe('arpeggio');
+    expect(bridge.getState().melodyGrid).toBe(0.25);
+    expect(bridge.getState().melodyOctave).toBe(1);
+
+    bridge.cmd_generate_melody();
+    const generatedLen = bridge.getState().melody.length;
+    expect(generatedLen).toBeGreaterThan(0);
+
+    bridge.cmd_clear_melody();
+    expect(bridge.getState().melody).toEqual([]);
+    bridge.cmd_undo();
+    expect(bridge.getState().melody).toHaveLength(generatedLen);
+    bridge.cmd_redo();
+    expect(bridge.getState().melody).toEqual([]);
+    bridge.cmd_undo();
+    expect(bridge.getState().melody).toHaveLength(generatedLen);
+
+    // Clip Target (string & Live tab index 0|1|2) + Mute toggles
+    outletMessages.length = 0;
+    bridge.cmd_clip_target('melody');
+    expect(bridge.getState().clipTarget).toBe('melody');
+    expect(outletMessages).toContainEqual([0, ['clip_target_out', 'set', 2]]);
+    bridge.cmd_clip_target(0);
+    expect(bridge.getState().clipTarget).toBe('all');
+    expect(outletMessages).toContainEqual([0, ['clip_target_out', 'set', 0]]);
+
+    outletMessages.length = 0;
+    bridge.cmd_mute_chords(1);
+    expect(bridge.getState().chordsMuted).toBe(true);
+    expect(outletMessages).toContainEqual([0, ['mute_chords_out', 'set', 1]]);
+
+    outletMessages.length = 0;
+    bridge.cmd_mute_melody(1);
+    expect(bridge.getState().melodyMuted).toBe(true);
+    expect(outletMessages).toContainEqual([0, ['mute_melody_out', 'set', 1]]);
+
+    bridge.cmd_mute_chords(0);
+    bridge.cmd_mute_melody(0);
+
+    // Fractional step timing via canvas stepper region + live_tick16 + tick16_step + local_tick16 + msg_int/float
+    bridge.cmd_clear_progression();
+    bridge.cmd_transpose(0);
+    bridge.getController().quickAddTarget({ kind: 'triangle', u: 0, v: 0, quality: 'M' }); // step 0: C
+    bridge.getController().quickAddTarget({ kind: 'triangle', u: -1, v: 0, quality: 'M' }); // step 1: F
+    bridge.getController().setStepBeats(0, 0.75);
+    bridge.getController().setStepBeats(1, 1.25);
+    bridge.getController().releaseAudition();
+    bridge.paint();
+
+    // Verify clicking step-0 '-' stepper decreases 0.75b -> 0.5b and '+' restores 0.75b
+    const decBtn = bridge
+      .getRegions()
+      .find(
+        (r) =>
+          r.action.kind === 'adjust_step_beats' &&
+          r.action.stepIndex === 0 &&
+          r.action.delta === -0.25
+      )!;
+    const incBtn = bridge
+      .getRegions()
+      .find(
+        (r) =>
+          r.action.kind === 'adjust_step_beats' &&
+          r.action.stepIndex === 0 &&
+          r.action.delta === 0.25
+      )!;
+    bridge.onclick(decBtn.x + decBtn.width / 2, decBtn.y + decBtn.height / 2);
+    expect(bridge.getState().progression.steps[0].beats).toBe(0.5);
+    bridge.onclick(incBtn.x + incBtn.width / 2, incBtn.y + incBtn.height / 2);
+    expect(bridge.getState().progression.steps[0].beats).toBe(0.75);
+
+    // Synced live_tick16 + msg_float/msg_int beat compat over fractional 0.75b + 1.25b
+    bridge.cmd_sync(1);
+    bridge.live_playing(1);
+    outletMessages.length = 0;
+    bridge.live_tick16(0);
+    expect(bridge.getState().playingStepIndex).toBe(0);
+    expect(outletMessages).toContainEqual([0, ['note', 60, 96]]);
+    outletMessages.length = 0;
+    bridge.live_tick16(3); // 0.75b -> step 1 (F: 53, 57, 60)
+    expect(bridge.getState().playingStepIndex).toBe(1);
+    expect(outletMessages).toContainEqual([0, ['note', 53, 96]]);
+
+    outletMessages.length = 0;
+    bridge.msg_float(0); // beat 0 -> step 0
+    expect(bridge.getState().playingStepIndex).toBe(0);
+    bridge.msg_int(1); // beat 1 = tick 4 -> step 1
+    expect(bridge.getState().playingStepIndex).toBe(1);
+    bridge.live_playing(0);
+
+    // Standalone tick16_step & local_tick16 advance 16th-note by 16th-note
+    bridge.cmd_sync(0);
+    bridge.live_tempo(120);
+    bridge.cmd_play(1);
+    expect(outletMessages).toContainEqual([0, ['metro_ms', 125]]);
+    bridge.tick16_step(); // tick 0 -> step 0
+    bridge.tick16_step(); // tick 1 -> step 0
+    bridge.local_tick16(); // tick 2 -> step 0
+    expect(bridge.getState().playingStepIndex).toBe(0);
+    bridge.tick16_step(); // tick 3 -> step 1!
+    expect(bridge.getState().playingStepIndex).toBe(1);
+    bridge.cmd_play(0);
+
+    // Restore v2 state syncs transpose_out, clip_target_out, mute_chords_out, mute_melody_out without state_out feedback
+    const v2Blob = encodeM4lState({
+      version: 2,
+      progression: {
+        id: 'v2-bridge',
+        name: 'V2 Bridge',
+        bpm: 120,
+        octave: 0,
+        transpose: 5,
+        steps: [{ id: 's0', beats: 1.5, targets: [{ kind: 'triangle', u: 0, v: 0, quality: 'M' }] }],
+        melody: [{ id: 'm0', startBeat: 0.25, durationBeats: 0.75, midi: 72 }],
+      },
+      velocity: 92,
+      loop: true,
+      transportSync: true,
+      clipTarget: 'melody',
+      chordsMuted: true,
+      melodyMuted: false,
+    });
+    outletMessages.length = 0;
+    bridge.restore_state(v2Blob);
+    expect(outletMessages.some(([, m]) => Array.isArray(m) && m[0] === 'state_out')).toBe(false);
+    expect(outletMessages).toContainEqual([0, ['transpose_out', 'set', 5]]);
+    expect(outletMessages).toContainEqual([0, ['clip_target_out', 'set', 2]]);
+    expect(outletMessages).toContainEqual([0, ['mute_chords_out', 'set', 1]]);
+    expect(outletMessages).toContainEqual([0, ['mute_melody_out', 'set', 0]]);
+    expect(outletMessages).toContainEqual([0, ['metro_ms', 125]]);
+  });
+
+  it('creates fractional-length MIDI clips with melody notes via lomEntry.create_clip_json', () => {
+    const outletMessages: Array<[number, unknown]> = [];
+    const createClipCalls: unknown[] = [];
+    const addNotesCalls: unknown[] = [];
+
+    const lom = createTonnetzLomBridge({
+      outlet: (idx, msg) => outletMessages.push([idx, msg]),
+      createLiveApi: (path: string) => {
+        if (path === 'this_device canonical_parent') {
+          return {
+            id: 1,
+            unquotedpath: 'live_set tracks 0',
+            get: (prop: string) => (prop === 'has_midi_input' ? [1] : [0]),
+            getcount: (prop: string) => (prop === 'clip_slots' ? 1 : 0),
+            set: () => {},
+            call: () => {},
+          };
+        }
+        if (path === 'live_set tracks 0 clip_slots 0') {
+          return {
+            id: 2,
+            unquotedpath: path,
+            get: () => [0],
+            getcount: () => 0,
+            set: () => {},
+            call: (method: string, arg: unknown) => {
+              if (method === 'create_clip') createClipCalls.push(arg);
+            },
+          };
+        }
+        return {
+          id: 3,
+          get: () => [0],
+          getcount: () => 0,
+          set: () => {},
+          call: (method: string, arg: unknown) => {
+            if (method === 'add_new_notes') addNotesCalls.push(arg);
+          },
+        };
+      },
+    });
+
+    const result = lom.create_clip_json(
+      JSON.stringify({
+        clipName: 'G Mix (Melody)',
+        totalBeats: 3.5,
+        clipTarget: 'melody',
+        notes: [
+          { pitch: 67, startBeat: 0.5, durationBeats: 0.75, velocity: 100 },
+          { pitch: 71, startBeat: 2.0, durationBeats: 1.5, velocity: 96 },
+        ],
+      })
+    );
+    expect(result.ok).toBe(true);
+    expect(result.totalBeats).toBe(3.5);
+    expect(createClipCalls).toEqual([3.5]);
+    expect(addNotesCalls).toEqual([
+      {
+        notes: [
+          { pitch: 67, start_time: 0.5, duration: 0.75, velocity: 100, mute: 0 },
+          { pitch: 71, start_time: 2, duration: 1.5, velocity: 96, mute: 0 },
+        ],
+      },
+    ]);
+    expect(outletMessages).toEqual([[0, ['status', result.message]]]);
   });
 });

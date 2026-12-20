@@ -32,11 +32,31 @@ const X_UNIT_MIN = -3.5;
 const X_UNIT_MAX = 3.5;
 
 export function normalizePc(pc: number): number {
-  return ((pc % 12) + 12) % 12;
+  if (typeof pc !== 'number' || !isFinite(pc)) {
+    return 0;
+  }
+  const rounded = Math.round(pc);
+  const mod = ((rounded % 12) + 12) % 12;
+  return mod === 0 ? 0 : mod;
 }
 
-export function pitchClassAt(u: number, v: number): number {
-  return normalizePc(7 * u + 4 * v);
+export function normalizeTranspose(transpose: number = 0): number {
+  return normalizePc(transpose);
+}
+
+/** Clamps a MIDI note number into the valid 0..127 integer range. */
+export function clampMidiPitch(pitch: number): number {
+  if (typeof pitch !== 'number' || !isFinite(pitch)) {
+    return 0;
+  }
+  const rounded = Math.round(pitch);
+  if (rounded <= 0) return 0;
+  if (rounded >= 127) return 127;
+  return rounded;
+}
+
+export function pitchClassAt(u: number, v: number, transpose: number = 0): number {
+  return normalizePc(7 * u + 4 * v + normalizeTranspose(transpose));
 }
 
 export function axialToScreen(u: number, v: number): Point2D {
@@ -60,7 +80,8 @@ export function targetKey(target: SelectionTarget): string {
     : triangleId(target.u, target.v, target.quality);
 }
 
-export function buildTonnetzLattice(): TonnetzLattice {
+export function buildTonnetzLattice(transpose: number = 0): TonnetzLattice {
+  const safeTranspose = normalizeTranspose(transpose);
   const nodes: TonnetzNode[] = [];
   const nodeById = new Map<string, TonnetzNode>();
 
@@ -68,7 +89,7 @@ export function buildTonnetzLattice(): TonnetzLattice {
     const uMin = Math.ceil(X_UNIT_MIN - 0.5 * v);
     const uMax = Math.floor(X_UNIT_MAX - 0.5 * v);
     for (let u = uMin; u <= uMax; u++) {
-      const pc = pitchClassAt(u, v);
+      const pc = pitchClassAt(u, v, safeTranspose);
       const { x, y } = axialToScreen(u, v);
       const id = nodeId(u, v);
       const node: TonnetzNode = {
@@ -170,8 +191,11 @@ export function buildTonnetzLattice(): TonnetzLattice {
   };
 }
 
-export function getTargetPitchClasses(target: SelectionTarget): number[] {
-  const root = pitchClassAt(target.u, target.v);
+export function getTargetPitchClasses(
+  target: SelectionTarget,
+  transpose: number = 0
+): number[] {
+  const root = pitchClassAt(target.u, target.v, transpose);
   if (target.kind === 'node') {
     return [root];
   }
@@ -179,15 +203,21 @@ export function getTargetPitchClasses(target: SelectionTarget): number[] {
   return [root, normalizePc(root + thirdOffset), normalizePc(root + 7)];
 }
 
-export function getTargetRootPc(target: SelectionTarget): number {
-  return pitchClassAt(target.u, target.v);
+export function getTargetRootPc(
+  target: SelectionTarget,
+  transpose: number = 0
+): number {
+  return pitchClassAt(target.u, target.v, transpose);
 }
 
-export function getTargetsPitchClasses(targets: readonly SelectionTarget[]): number[] {
+export function getTargetsPitchClasses(
+  targets: readonly SelectionTarget[],
+  transpose: number = 0
+): number[] {
   const seen = new Set<number>();
   const ordered: number[] = [];
   for (const target of targets) {
-    for (const pc of getTargetPitchClasses(target)) {
+    for (const pc of getTargetPitchClasses(target, transpose)) {
       if (!seen.has(pc)) {
         seen.add(pc);
         ordered.push(pc);
@@ -267,4 +297,29 @@ export function midiToFreq(midi: number): number {
 export function midiToNoteName(midi: number): string {
   const octave = Math.floor(midi / 12) - 1;
   return `${PITCH_NAMES[normalizePc(midi)]}${octave}`;
+}
+
+/**
+ * Returns the register-locked semitone shift matching `voiceChord`'s F3..E4 anchor
+ * break at pitch class 5 so chord-to-melody intervals remain identical across all 12 keys.
+ */
+export function melodyTransposeShift(transpose: number = 0): number {
+  const t = normalizeTranspose(transpose);
+  return t >= 5 ? t - 12 : t;
+}
+
+/** Voices an untransposed base-C melody MIDI pitch into the active key and octave offset. */
+export function voiceMelodyNote(
+  baseMidi: number,
+  transpose: number = 0,
+  octaveOffset: number = 0
+): number {
+  if (typeof baseMidi !== 'number' || !isFinite(baseMidi)) {
+    return 0;
+  }
+  const safeOctave =
+    typeof octaveOffset === 'number' && isFinite(octaveOffset)
+      ? Math.round(octaveOffset)
+      : 0;
+  return clampMidiPitch(baseMidi + melodyTransposeShift(transpose) + safeOctave * 12);
 }

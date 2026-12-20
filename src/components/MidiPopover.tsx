@@ -13,6 +13,7 @@ export interface MidiPopoverProps {
   onConnect: () => void;
   onPortChange: (portId: string | null) => void;
   onChannelChange: (channel: number) => void;
+  onMelodyChannelChange?: (channel: number | null) => void;
   onVelocityChange: (velocity: number) => void;
   onPanic: () => void;
 }
@@ -35,6 +36,7 @@ export function MidiPopover({
   onConnect,
   onPortChange,
   onChannelChange,
+  onMelodyChannelChange,
   onVelocityChange,
   onPanic,
 }: MidiPopoverProps) {
@@ -243,10 +245,10 @@ export function MidiPopover({
         </select>
       </div>
 
-      <div className="midi-field-row">
+      <div className="midi-field-row midi-channel-row">
         <div className="midi-field">
           <label htmlFor="midi-channel-select" className="midi-field-label">
-            Channel
+            Chords Channel
           </label>
           <select
             id="midi-channel-select"
@@ -264,21 +266,44 @@ export function MidiPopover({
         </div>
 
         <div className="midi-field">
-          <label htmlFor="midi-velocity-range" className="midi-field-label">
-            Velocity <span className="midi-velocity-value">({snapshot.velocity})</span>
+          <label htmlFor="midi-melody-channel-select" className="midi-field-label">
+            Melody Channel
           </label>
-          <input
-            id="midi-velocity-range"
-            type="range"
-            className="midi-velocity-input"
-            min={1}
-            max={127}
-            step={1}
-            value={snapshot.velocity}
+          <select
+            id="midi-melody-channel-select"
+            className="control-select"
+            value={snapshot.melodyChannel === null ? '' : String(snapshot.melodyChannel ?? 2)}
             disabled={!snapshot.supported}
-            onChange={(e) => onVelocityChange(Number(e.target.value))}
-          />
+            onChange={(e) => {
+              const val = e.target.value;
+              onMelodyChannelChange?.(val === '' ? null : Number(val));
+            }}
+          >
+            <option value="">Same as Chords</option>
+            {MIDI_CHANNELS.map((ch) => (
+              <option key={ch} value={String(ch)}>
+                {ch}
+              </option>
+            ))}
+          </select>
         </div>
+      </div>
+
+      <div className="midi-field">
+        <label htmlFor="midi-velocity-range" className="midi-field-label">
+          Velocity <span className="midi-velocity-value">({snapshot.velocity})</span>
+        </label>
+        <input
+          id="midi-velocity-range"
+          type="range"
+          className="midi-velocity-input"
+          min={1}
+          max={127}
+          step={1}
+          value={snapshot.velocity}
+          disabled={!snapshot.supported}
+          onChange={(e) => onVelocityChange(Number(e.target.value))}
+        />
       </div>
 
       <button
@@ -291,7 +316,7 @@ export function MidiPopover({
       </button>
 
       <details className="midi-iac-guide">
-        <summary>macOS IAC Driver &amp; Ableton Live setup (3 steps)</summary>
+        <summary>macOS IAC Driver &amp; Ableton Live setup (dual-track ready)</summary>
         <ol className="midi-iac-steps">
           <li>
             Open macOS <strong>Audio MIDI Setup</strong> → MIDI Studio → double-click{' '}
@@ -305,6 +330,11 @@ export function MidiPopover({
             Select a MIDI track with an instrument, set Monitor/Arm, click{' '}
             <strong>Connect MIDI</strong> above, and set mode to <strong>MIDI</strong> (or{' '}
             <strong>Both</strong>).
+          </li>
+          <li>
+            <strong>Dual-track Chords + Melody:</strong> Create two MIDI tracks fed by IAC Driver —
+            set Track 1 MIDI From channel to <strong>Ch. 1</strong> (Chords) and Track 2 to{' '}
+            <strong>Ch. 2</strong> (Melody).
           </li>
         </ol>
       </details>

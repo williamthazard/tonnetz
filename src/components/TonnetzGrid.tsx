@@ -1,7 +1,7 @@
 import { useEffect, useMemo, useRef } from 'react';
 import type { KeyboardEvent, MouseEvent, PointerEvent } from 'react';
 import { PITCH_NAMES, getTargetsCentroid, nodeId, targetKey } from '../music/tonnetz';
-import type { ProgressionStep, SelectionTarget, TonnetzLattice } from '../music/types';
+import type { EntryMode, ProgressionStep, SelectionTarget, TonnetzLattice } from '../music/types';
 
 export interface TonnetzGridProps {
   lattice: TonnetzLattice;
@@ -9,10 +9,12 @@ export interface TonnetzGridProps {
   steps: readonly ProgressionStep[];
   playingStepIndex: number | null;
   shiftHeld: boolean;
+  entryMode?: EntryMode;
   onReplaceTarget: (target: SelectionTarget) => void;
   onToggleTarget: (target: SelectionTarget) => void;
   onAddTarget: (target: SelectionTarget) => void;
   onQuickAddTarget: (target: SelectionTarget) => void;
+  onInsertMelodyTarget?: (target: SelectionTarget) => void;
 }
 
 export function TonnetzGrid({
@@ -21,10 +23,12 @@ export function TonnetzGrid({
   steps,
   playingStepIndex,
   shiftHeld,
+  entryMode = 'chords',
   onReplaceTarget,
   onToggleTarget,
   onAddTarget,
   onQuickAddTarget,
+  onInsertMelodyTarget,
 }: TonnetzGridProps) {
   const activeTouchPointers = useRef<Set<number>>(new Set());
   const spaceShiftRef = useRef(false);
@@ -70,7 +74,18 @@ export function TonnetzGrid({
       .filter((pt): pt is { index: number; stepId: string; x: number; y: number } => pt !== null);
   }, [steps, lattice]);
 
+  const isMelodyMode = entryMode === 'melody' && typeof onInsertMelodyTarget === 'function';
+
   const handlePointerDown = (event: PointerEvent<SVGElement>, target: SelectionTarget) => {
+    if (isMelodyMode) {
+      if (event.pointerType === 'mouse' && event.button !== 0) return;
+      if (event.pointerType !== 'mouse') {
+        event.preventDefault();
+      }
+      onInsertMelodyTarget(target);
+      return;
+    }
+
     if (event.pointerType === 'mouse') {
       if (event.button !== 0) return;
       if (event.shiftKey) {
@@ -91,7 +106,7 @@ export function TonnetzGrid({
   };
 
   const handleDoubleClick = (event: MouseEvent<SVGElement>, target: SelectionTarget) => {
-    if (event.shiftKey) return;
+    if (isMelodyMode || event.shiftKey) return;
     onQuickAddTarget(target);
   };
 
@@ -100,7 +115,9 @@ export function TonnetzGrid({
       event.preventDefault();
       event.stopPropagation();
       if (event.repeat) return;
-      if (event.shiftKey) {
+      if (isMelodyMode) {
+        onInsertMelodyTarget(target);
+      } else if (event.shiftKey) {
         onToggleTarget(target);
       } else {
         onReplaceTarget(target);
@@ -120,7 +137,9 @@ export function TonnetzGrid({
       event.stopPropagation();
       const withShift = event.shiftKey || spaceShiftRef.current;
       spaceShiftRef.current = false;
-      if (withShift) {
+      if (isMelodyMode) {
+        onInsertMelodyTarget(target);
+      } else if (withShift) {
         onToggleTarget(target);
       } else {
         onReplaceTarget(target);
@@ -131,13 +150,30 @@ export function TonnetzGrid({
   const { minX, minY, width, height } = lattice.viewBox;
 
   return (
-    <div className={`tonnetz-stage ${shiftHeld ? 'is-shift-held' : ''}`}>
+    <div
+      className={[
+        'tonnetz-stage',
+        shiftHeld && !isMelodyMode ? 'is-shift-held' : '',
+        isMelodyMode ? 'is-melody-mode' : '',
+      ]
+        .filter(Boolean)
+        .join(' ')}
+    >
+      {isMelodyMode && (
+        <div className="tonnetz-mode-badge" aria-live="polite">
+          Melody Step Entry — click a node or triad root
+        </div>
+      )}
       <svg
         className="tonnetz-svg"
         viewBox={`${minX} ${minY} ${width} ${height}`}
         style={{ touchAction: 'none', minWidth: '440px' }}
         role="group"
-        aria-label="Interactive Tonnetz harmonic lattice"
+        aria-label={
+          isMelodyMode
+            ? 'Interactive Tonnetz lattice (melody step entry mode)'
+            : 'Interactive Tonnetz harmonic lattice'
+        }
         onBlur={() => {
           spaceShiftRef.current = false;
         }}
@@ -174,7 +210,11 @@ export function TonnetzGrid({
                 role="button"
                 tabIndex={0}
                 aria-pressed={isSelected}
-                aria-label={`${PITCH_NAMES[tri.rootPc]} ${qualityName} triad (${noteList})`}
+                aria-label={
+                  isMelodyMode
+                    ? `Insert melody note ${PITCH_NAMES[tri.rootPc]} from ${tri.label}`
+                    : `${PITCH_NAMES[tri.rootPc]} ${qualityName} triad (${noteList})`
+                }
                 onPointerDown={(e) => handlePointerDown(e, target)}
                 onDoubleClick={(e) => handleDoubleClick(e, target)}
                 onKeyDown={(e) => handleKeyDown(e, target)}
@@ -252,7 +292,7 @@ export function TonnetzGrid({
                 role="button"
                 tabIndex={0}
                 aria-pressed={isSelected}
-                aria-label={`Note ${node.name}`}
+                aria-label={isMelodyMode ? `Insert melody note ${node.name}` : `Note ${node.name}`}
                 onPointerDown={(e) => handlePointerDown(e, target)}
                 onDoubleClick={(e) => handleDoubleClick(e, target)}
                 onKeyDown={(e) => handleKeyDown(e, target)}
