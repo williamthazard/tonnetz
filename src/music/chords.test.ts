@@ -97,4 +97,30 @@ describe('chord recognition', () => {
     expect(g7OverF.root).toBe(7);
     expect(g7OverF.bass).toBe(5);
   });
+
+  it('transposes chord labels, roots, and slash basses when transpose is supplied', () => {
+    const gMaj7 = describeTargets(
+      [
+        { kind: 'triangle', u: 0, v: 0, quality: 'M' },
+        { kind: 'triangle', u: 0, v: 1, quality: 'm' },
+      ],
+      7
+    );
+    expect(gMaj7.label).toBe('Gmaj7');
+    expect(gMaj7.root).toBe(7);
+    expect(gMaj7.bass).toBe(7);
+    expect(gMaj7.noteNames).toEqual(['G', 'B', 'D', 'F#']);
+
+    const gMaj7OverB = describeTargets(
+      [
+        { kind: 'triangle', u: 0, v: 1, quality: 'm' },
+        { kind: 'triangle', u: 0, v: 0, quality: 'M' },
+      ],
+      7
+    );
+    expect(gMaj7OverB.label).toBe('Gmaj7/B');
+    expect(gMaj7OverB.root).toBe(7);
+    expect(gMaj7OverB.bass).toBe(11);
+    expect(gMaj7OverB.noteNames).toEqual(['B', 'D', 'F#', 'G']);
+  });
 });

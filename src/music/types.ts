@@ -2,7 +2,27 @@ export type TriadQuality = 'M' | 'm';
 
 export type OctaveOffset = -1 | 0 | 1;
 
-export type BeatCount = 1 | 2 | 4;
+export type BeatCount = number;
+
+export const QUICK_STEP_BEATS = [0.5, 1, 1.5, 2, 3, 4, 6, 8] as const;
+
+export interface MelodyNote {
+  id: string;
+  startBeat: number;
+  durationBeats: number;
+  midi: number;
+  velocity?: number;
+}
+
+export type MelodyStyle = 'lyrical' | 'arpeggio' | 'syncopated' | 'counterline';
+
+export type MelodyGridResolution = 0.25 | 0.5 | 1;
+
+export type EntryMode = 'chords' | 'melody';
+
+export type M4lViewMode = 'lattice' | 'split' | 'melody';
+
+export type M4lClipTarget = 'all' | 'chords' | 'melody';
 
 export interface Point2D {
   x: number;
@@ -69,4 +89,6 @@ export interface Progression {
   octave: OctaveOffset;
   steps: ProgressionStep[];
   isPreset?: boolean;
+  transpose?: number;
+  melody?: MelodyNote[];
 }
