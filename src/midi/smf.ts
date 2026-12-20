@@ -15,7 +15,6 @@ const MAX_VLQ_VALUE = 0x0fffffff;
 const DEFAULT_MIDI_FILENAME = 'tonnetz-progression.mid';
 const DEFAULT_TRACK_NAME = 'Tonnetz Progression';
 const DEFAULT_MELODY_TRACK_NAME = 'Melody';
-const DEFAULT_MELODY_CHANNEL = 2;
 
 const EVENT_ORDER = {
   trackName: 0,
@@ -28,6 +27,12 @@ const EVENT_ORDER = {
 export interface EncodeMidiOptions {
   velocity?: number;
   channel?: number;
+  /**
+   * 1-based MIDI channel (1–16) for the Track 1 Melody track in Format 1 exports.
+   * Defaults to Ch 2 when Chords use Ch 1 or Ch 3–16, and shifts to Ch 3 when
+   * Chords use Ch 2 so an omitted value never collides; pass `null` to share
+   * the chord track channel explicitly (or pass `2` to force Ch 2).
+   */
   melodyChannel?: number | null;
   melodyVelocity?: number;
   includeMelody?: boolean;
@@ -81,7 +86,8 @@ function resolveMelodyChannelIndex(
   if (typeof melodyChannel === 'number' && isFinite(melodyChannel)) {
     return clampChannelIndex(melodyChannel);
   }
-  return clampChannelIndex(DEFAULT_MELODY_CHANNEL);
+  // Default to Ch 2 (index 1), shifting to Ch 3 (index 2) when Chords occupy Ch 2.
+  return chordChannelIndex === 1 ? 2 : 1;
 }
 
 function writeAscii(out: Uint8Array, offset: number, text: string): number {

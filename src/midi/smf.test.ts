@@ -33,7 +33,7 @@ interface ParsedSmfTrack {
   declaredTrackLength: number;
   actualTrackLength: number;
   events: ParsedTrackEvent[];
-  endOfTrackTick: number | null;
+  endOfTrackTick: number;
 }
 
 interface ParsedSmf {
@@ -47,7 +47,7 @@ interface ParsedSmf {
   declaredTrackLength: number;
   actualTrackLength: number;
   events: ParsedTrackEvent[];
-  endOfTrackTick: number | null;
+  endOfTrackTick: number;
 }
 
 function readAscii(bytes: Uint8Array, offset: number, length: number): string {
@@ -219,11 +219,15 @@ function parseSmfTrackChunk(
     }
   }
 
+  if (endOfTrackTick === null) {
+    throw new Error(`Missing End of Track meta event on track ${trackIndex}.`);
+  }
+
   return {
     track: {
       trackChunkId,
       declaredTrackLength,
-      actualTrackLength: trackEnd - trackStart,
+      actualTrackLength: cursor - trackStart,
       events,
       endOfTrackTick,
     },
@@ -715,6 +719,14 @@ describe('encodeProgressionToMidi', () => {
     );
     expect(customChannelParsed.format).toBe(1);
     expect(customChannelParsed.trackCount).toBe(2);
+    expect(customChannelParsed.tracks[0].declaredTrackLength).toBe(
+      customChannelParsed.tracks[0].actualTrackLength
+    );
+    expect(customChannelParsed.tracks[1].declaredTrackLength).toBe(
+      customChannelParsed.tracks[1].actualTrackLength
+    );
+    expect(customChannelParsed.tracks[0].endOfTrackTick).toBe(960);
+    expect(customChannelParsed.tracks[1].endOfTrackTick).toBe(960);
 
     const chTrack0Notes = customChannelParsed.tracks[0].events.filter(
       (e): e is ParsedChannelNoteEvent => e.kind === 'noteOn' || e.kind === 'noteOff'
@@ -742,6 +754,14 @@ describe('encodeProgressionToMidi', () => {
     );
     expect(sharedChannelParsed.format).toBe(1);
     expect(sharedChannelParsed.trackCount).toBe(2);
+    expect(sharedChannelParsed.tracks[0].declaredTrackLength).toBe(
+      sharedChannelParsed.tracks[0].actualTrackLength
+    );
+    expect(sharedChannelParsed.tracks[1].declaredTrackLength).toBe(
+      sharedChannelParsed.tracks[1].actualTrackLength
+    );
+    expect(sharedChannelParsed.tracks[0].endOfTrackTick).toBe(960);
+    expect(sharedChannelParsed.tracks[1].endOfTrackTick).toBe(960);
     const sharedTrack0Notes = sharedChannelParsed.tracks[0].events.filter(
       (e): e is ParsedChannelNoteEvent => e.kind === 'noteOn' || e.kind === 'noteOff'
     );
@@ -750,6 +770,163 @@ describe('encodeProgressionToMidi', () => {
     );
     expect(sharedTrack0Notes.every((n) => n.channel === 2)).toBe(true);
     expect(sharedTrack1Notes.every((n) => n.channel === 2)).toBe(true);
+
+    const velocityFallbackParsed = parseSmfBinary(encodeProgressionToMidi(prog, { velocity: 80 }));
+    expect(velocityFallbackParsed.format).toBe(1);
+    expect(velocityFallbackParsed.trackCount).toBe(2);
+    expect(velocityFallbackParsed.tracks[0].declaredTrackLength).toBe(
+      velocityFallbackParsed.tracks[0].actualTrackLength
+    );
+    expect(velocityFallbackParsed.tracks[1].declaredTrackLength).toBe(
+      velocityFallbackParsed.tracks[1].actualTrackLength
+    );
+    expect(velocityFallbackParsed.tracks[0].endOfTrackTick).toBe(960);
+    expect(velocityFallbackParsed.tracks[1].endOfTrackTick).toBe(960);
+    const fallbackTrack0NoteOns = velocityFallbackParsed.tracks[0].events.filter(
+      (e): e is ParsedChannelNoteEvent => e.kind === 'noteOn'
+    );
+    expect(fallbackTrack0NoteOns.every((n) => n.velocity === 80)).toBe(true);
+    const fallbackTrack1NoteOns = velocityFallbackParsed.tracks[1].events.filter(
+      (e): e is ParsedChannelNoteEvent => e.kind === 'noteOn'
+    );
+    expect(fallbackTrack1NoteOns.map((n) => ({ pitch: n.pitch, velocity: n.velocity }))).toEqual([
+      { pitch: 72, velocity: 80 },
+      { pitch: 76, velocity: 115 },
+    ]);
+  });
+
+  it('avoids Ch 2 channel collision when melodyChannel is omitted and honors explicit Ch 2 sharing', () => {
+    const prog: Progression = {
+      id: 'ch2-collision-check',
+      name: 'Channel 2 Routing',
+      bpm: 120,
+      octave: 0,
+      transpose: 0,
+      steps: [
+        {
+          id: 's1',
+          beats: 2,
+          targets: [{ kind: 'triangle', u: 0, v: 0, quality: 'M' }],
+        },
+      ],
+      melody: [{ id: 'm1', startBeat: 0, durationBeats: 1, midi: 72 }],
+    };
+
+    const routingCases = [
+      // Omitted melodyChannel when Chords occupy Ch 2 (index 1) shifts Melody to Ch 3 (index 2).
+      { options: { channel: 2 }, expectedTrack0Channel: 1, expectedTrack1Channel: 2 },
+      // Explicit melodyChannel: 2 or melodyChannel: null routes both tracks to Ch 2 (index 1).
+      {
+        options: { channel: 2, melodyChannel: 2 },
+        expectedTrack0Channel: 1,
+        expectedTrack1Channel: 1,
+      },
+      {
+        options: { channel: 2, melodyChannel: null },
+        expectedTrack0Channel: 1,
+        expectedTrack1Channel: 1,
+      },
+      // Chords on Ch 3 with omitted melodyChannel keeps Melody on default Ch 2 (index 1).
+      { options: { channel: 3 }, expectedTrack0Channel: 2, expectedTrack1Channel: 1 },
+    ];
+
+    for (const { options, expectedTrack0Channel, expectedTrack1Channel } of routingCases) {
+      const parsed = parseSmfBinary(encodeProgressionToMidi(prog, options));
+      expect(parsed.format).toBe(1);
+      expect(parsed.trackCount).toBe(2);
+      expect(parsed.tracks[0].declaredTrackLength).toBe(parsed.tracks[0].actualTrackLength);
+      expect(parsed.tracks[1].declaredTrackLength).toBe(parsed.tracks[1].actualTrackLength);
+      expect(parsed.tracks[0].endOfTrackTick).toBe(960);
+      expect(parsed.tracks[1].endOfTrackTick).toBe(960);
+
+      const track0Notes = parsed.tracks[0].events.filter(
+        (e): e is ParsedChannelNoteEvent => e.kind === 'noteOn' || e.kind === 'noteOff'
+      );
+      const track1Notes = parsed.tracks[1].events.filter(
+        (e): e is ParsedChannelNoteEvent => e.kind === 'noteOn' || e.kind === 'noteOff'
+      );
+      expect(track0Notes.every((n) => n.channel === expectedTrack0Channel)).toBe(true);
+      expect(track1Notes.every((n) => n.channel === expectedTrack1Channel)).toBe(true);
+    }
+  });
+
+  it('handles 1-tick notes, skips sub-tick notes, and emits Format 0 when steps are empty with non-empty melody', () => {
+    const oneTickProg: Progression = {
+      id: 'one-tick-note',
+      name: 'One Tick Melody',
+      bpm: 120,
+      octave: 0,
+      steps: [
+        {
+          id: 's1',
+          beats: 1,
+          targets: [{ kind: 'triangle', u: 0, v: 0, quality: 'M' }],
+        },
+      ],
+      melody: [{ id: 'm1', startBeat: 0, durationBeats: 1 / 480, midi: 72 }],
+    };
+
+    const oneTickParsed = parseSmfBinary(encodeProgressionToMidi(oneTickProg));
+    expect(oneTickParsed.format).toBe(1);
+    expect(oneTickParsed.trackCount).toBe(2);
+    expect(oneTickParsed.tracks[0].endOfTrackTick).toBe(480);
+    expect(oneTickParsed.tracks[1].endOfTrackTick).toBe(480);
+    const oneTickNotes = oneTickParsed.tracks[1].events.filter(
+      (e): e is ParsedChannelNoteEvent => e.kind === 'noteOn' || e.kind === 'noteOff'
+    );
+    expect(oneTickNotes.map((n) => ({ kind: n.kind, tick: n.tick, pitch: n.pitch }))).toEqual([
+      { kind: 'noteOn', tick: 0, pitch: 72 },
+      { kind: 'noteOff', tick: 1, pitch: 72 },
+    ]);
+
+    const subTickOnlyProg: Progression = {
+      ...oneTickProg,
+      id: 'sub-tick-only',
+      melody: [{ id: 'sub', startBeat: 0, durationBeats: 0.0005, midi: 72 }],
+    };
+    const subTickOnlyParsed = parseSmfBinary(encodeProgressionToMidi(subTickOnlyProg));
+    expect(subTickOnlyParsed.format).toBe(0);
+    expect(subTickOnlyParsed.trackCount).toBe(1);
+    expect(subTickOnlyParsed.tracks).toHaveLength(1);
+    expect(subTickOnlyParsed.endOfTrackTick).toBe(480);
+
+    const subTickMixedProg: Progression = {
+      ...oneTickProg,
+      id: 'sub-tick-mixed',
+      melody: [
+        { id: 'sub', startBeat: 0, durationBeats: 0.0005, midi: 72 },
+        { id: 'valid', startBeat: 0.5, durationBeats: 0.5, midi: 74 },
+      ],
+    };
+    const subTickMixedParsed = parseSmfBinary(encodeProgressionToMidi(subTickMixedProg));
+    expect(subTickMixedParsed.format).toBe(1);
+    expect(subTickMixedParsed.trackCount).toBe(2);
+    expect(subTickMixedParsed.tracks[0].endOfTrackTick).toBe(480);
+    expect(subTickMixedParsed.tracks[1].endOfTrackTick).toBe(480);
+    const mixedTrack1Notes = subTickMixedParsed.tracks[1].events.filter(
+      (e): e is ParsedChannelNoteEvent => e.kind === 'noteOn' || e.kind === 'noteOff'
+    );
+    expect(mixedTrack1Notes.map((n) => ({ kind: n.kind, tick: n.tick, pitch: n.pitch }))).toEqual([
+      { kind: 'noteOn', tick: 240, pitch: 74 },
+      { kind: 'noteOff', tick: 479, pitch: 74 },
+    ]);
+
+    const emptyStepsWithMelody: Progression = {
+      id: 'empty-steps-with-melody',
+      name: 'Empty Steps With Melody',
+      bpm: 120,
+      octave: 0,
+      steps: [],
+      melody: [{ id: 'm1', startBeat: 0, durationBeats: 1, midi: 72 }],
+    };
+    const emptyStepsParsed = parseSmfBinary(encodeProgressionToMidi(emptyStepsWithMelody));
+    expect(emptyStepsParsed.format).toBe(0);
+    expect(emptyStepsParsed.trackCount).toBe(1);
+    expect(emptyStepsParsed.tracks).toHaveLength(1);
+    expect(emptyStepsParsed.endOfTrackTick).toBe(0);
+    expect(
+      emptyStepsParsed.events.some((e) => e.kind === 'noteOn' || e.kind === 'noteOff')
+    ).toBe(false);
   });
 
   it('aligns Track 0 markers/chords and Track 1 melody cleanly for fractional step beats ([0.75, 1.25])', () => {
