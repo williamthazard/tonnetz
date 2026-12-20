@@ -3,12 +3,18 @@ import { buildTonnetzLattice } from '../music/tonnetz';
 import {
   DEFAULT_M4L_LAYOUT,
   DEFAULT_NODE_HIT_RADIUS,
+  computeM4lPaneLayout,
   computeViewportTransform,
   findHitRegion,
   hitTestLattice,
+  hitTestMelodyCell,
   latticeToScreen,
+  melodyNoteToRect,
+  melodyPitchToRollRow,
+  melodyRollRowPitch,
   pointInTriangle,
   screenToLattice,
+  type UiActionHit,
   type UiHitRegion,
 } from './hitTest';
 
@@ -229,5 +235,137 @@ describe('M4L hitTest', () => {
     expect(findHitRegion(400, 20, regions)).toBeNull();
     // Outside all regions
     expect(findHitRegion(250, 250, regions)).toBeNull();
+  });
+
+  it('dispatches expanded v2 UiActionHit kinds cleanly via findHitRegion', () => {
+    const actions: UiActionHit[] = [
+      { kind: 'set_transpose', transpose: 7 },
+      { kind: 'cycle_transpose', direction: 1 },
+      { kind: 'adjust_step_beats', stepIndex: 0, delta: -0.25 },
+      { kind: 'set_step_beats', stepIndex: 1, beats: 1.5 },
+      { kind: 'set_entry_mode', entryMode: 'melody' },
+      { kind: 'set_view_mode', viewMode: 'split' },
+      { kind: 'cycle_melody_style', direction: 1 },
+      { kind: 'set_melody_grid', grid: 0.25 },
+      { kind: 'cycle_melody_grid' },
+      { kind: 'shift_melody_octave', delta: 1 },
+      { kind: 'generate_melody' },
+      { kind: 'clear_melody' },
+      { kind: 'insert_melody_rest' },
+      { kind: 'toggle_melody_cell', startBeat: 0.75, midi: 72 },
+      { kind: 'set_melody_duration', delta: 0.25 },
+      { kind: 'remove_melody_note' },
+      { kind: 'toggle_mute_chords' },
+      { kind: 'toggle_mute_melody' },
+      { kind: 'cycle_clip_target' },
+      { kind: 'set_clip_target', clipTarget: 'melody' },
+      { kind: 'undo' },
+      { kind: 'redo' },
+    ];
+
+    const regions: UiHitRegion[] = actions.map((action, idx) => ({
+      id: `v2-btn-${idx}`,
+      x: idx * 24,
+      y: 10,
+      width: 20,
+      height: 20,
+      action,
+    }));
+
+    for (let idx = 0; idx < actions.length; idx++) {
+      const hit = findHitRegion(idx * 24 + 10, 20, regions);
+      expect(hit?.action).toEqual(actions[idx]);
+    }
+  });
+
+  it('projects Melody Roll pitch rows and inverse mapping accurately with bounds checks', () => {
+    expect(melodyRollRowPitch(0, 60, 24)).toBe(83);
+    expect(melodyRollRowPitch(23, 60, 24)).toBe(60);
+    expect(melodyRollRowPitch(11, 60, 24)).toBe(72);
+    expect(melodyRollRowPitch(-1, 60, 24)).toBeNull();
+    expect(melodyRollRowPitch(24, 60, 24)).toBeNull();
+    expect(melodyRollRowPitch(Number.NaN, 60, 24)).toBeNull();
+
+    expect(melodyPitchToRollRow(83, 60, 24)).toBe(0);
+    expect(melodyPitchToRollRow(60, 60, 24)).toBe(23);
+    expect(melodyPitchToRollRow(59, 60, 24)).toBeNull();
+    expect(melodyPitchToRollRow(84, 60, 24)).toBeNull();
+
+    // Lower octave window (C3..B4 = 48..71)
+    expect(melodyRollRowPitch(0, 48, 24)).toBe(71);
+    expect(melodyRollRowPitch(23, 48, 24)).toBe(48);
+  });
+
+  it('computes non-overlapping responsive pane layouts across lattice, split, and melody modes at 860x640, 640x500, and 440x340', () => {
+    const sizes = [
+      { width: 860, height: 640 },
+      { width: 640, height: 500 },
+      { width: 440, height: 340 },
+    ];
+
+    for (const { width, height } of sizes) {
+      const latLayout = computeM4lPaneLayout(lattice, width, height, 'lattice', 8, 0.5, 60, 24);
+      expect(latLayout.latticeTransform).not.toBeNull();
+      expect(latLayout.melodyPaneRect).toBeNull();
+      expect(latLayout.melodyGrid).toBeNull();
+
+      const splitLayout = computeM4lPaneLayout(lattice, width, height, 'split', 8, 0.5, 60, 24);
+      expect(splitLayout.latticeTransform).not.toBeNull();
+      expect(splitLayout.latticeRect).not.toBeNull();
+      expect(splitLayout.melodyPaneRect).not.toBeNull();
+      expect(splitLayout.melodyToolbarRect).not.toBeNull();
+      expect(splitLayout.melodyGrid).not.toBeNull();
+
+      const latBottom = splitLayout.latticeRect!.y + splitLayout.latticeRect!.height;
+      const melTop = splitLayout.melodyPaneRect!.y;
+      const melBottom = melTop + splitLayout.melodyPaneRect!.height;
+      expect(splitLayout.latticeRect!.y).toBeGreaterThanOrEqual(splitLayout.headerRect.height);
+      expect(latBottom).toBeLessThanOrEqual(melTop);
+      expect(melBottom).toBeLessThanOrEqual(splitLayout.stripRect.y);
+      expect(splitLayout.melodyGrid!.gridHeight).toBeGreaterThan(0);
+      expect(splitLayout.melodyGrid!.gridWidth).toBeGreaterThan(0);
+      expect(splitLayout.melodyGrid!.gridY).toBeGreaterThanOrEqual(
+        splitLayout.melodyToolbarRect!.y + splitLayout.melodyToolbarRect!.height
+      );
+      expect(splitLayout.melodyGrid!.gridY + splitLayout.melodyGrid!.gridHeight).toBeLessThanOrEqual(
+        melBottom
+      );
+
+      const melLayout = computeM4lPaneLayout(lattice, width, height, 'melody', 8, 0.5, 60, 24);
+      expect(melLayout.latticeTransform).toBeNull();
+      expect(melLayout.latticeRect).toBeNull();
+      expect(melLayout.melodyPaneRect).not.toBeNull();
+      expect(melLayout.melodyGrid).not.toBeNull();
+      expect(melLayout.melodyPaneRect!.y).toBeGreaterThanOrEqual(melLayout.headerRect.height);
+      expect(melLayout.melodyPaneRect!.y + melLayout.melodyPaneRect!.height).toBeLessThanOrEqual(
+        melLayout.stripRect.y
+      );
+    }
+  });
+
+  it('hit-tests Melody Roll cells and round-trips melodyNoteToRect accurately for fractional durations', () => {
+    const split = computeM4lPaneLayout(lattice, 860, 640, 'split', 3.5, 0.25, 60, 24);
+    const grid = split.melodyGrid!;
+
+    // Outside grid bounds -> null
+    expect(hitTestMelodyCell(grid.gridX - 1, grid.gridY + 5, grid)).toBeNull();
+    expect(hitTestMelodyCell(grid.gridX + grid.gridWidth, grid.gridY + 5, grid)).toBeNull();
+    expect(hitTestMelodyCell(grid.gridX + 5, grid.gridY - 1, grid)).toBeNull();
+    expect(hitTestMelodyCell(grid.gridX + 5, grid.gridY + grid.gridHeight, grid)).toBeNull();
+    expect(hitTestMelodyCell(Number.NaN, grid.gridY + 5, grid)).toBeNull();
+
+    // Note at fractional 0.75b (tick16 = 3), pitch 72 (C5) -> rect center hits exact (0.75, 72)
+    const rect = melodyNoteToRect(0.75, 1.5, 72, grid);
+    expect(rect).not.toBeNull();
+    expect(rect!.width).toBeGreaterThan(0);
+    expect(rect!.height).toBeGreaterThan(0);
+
+    const hit = hitTestMelodyCell(rect!.x + 2, rect!.y + rect!.height / 2, grid);
+    expect(hit).toEqual({
+      tick16: 3,
+      startBeat: 0.75,
+      rowIndex: 11,
+      midi: 72,
+    });
   });
 });
