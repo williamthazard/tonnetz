@@ -1,4 +1,4 @@
-const PRESENTATION_MAX_WIDTH = 420;
+const PRESENTATION_MAX_WIDTH = 480;
 const PRESENTATION_MAX_HEIGHT = 169;
 
 function createPatcherBuilder() {
@@ -208,15 +208,15 @@ function buildLatticeSubpatcher() {
 
 /**
  * Builds the deterministic Max for Live 12 MIDI Effect patcher JSON for Tonnetz Studio.
- * Contains a 420x169 inline presentation bar, floating mgraphics lattice subpatcher,
- * lossless MIDI Thru, [flush]-guarded MIDI output, [pattr] echo-gated persistence,
- * Live tempo/transport sync via [live.observer] & [plugsync~], Shift polling via
- * [modifiers], and LOM Session clip creation via [js @filename tonnetz-lom.js].
+ * Contains a 480x169 inline presentation bar, floating mgraphics lattice & Melody Roll
+ * subpatcher, lossless MIDI Thru, [flush]-guarded MIDI output, [pattr] echo-gated v2
+ * persistence, Live tempo & 16th-tick transport sync via [live.observer] & [plugsync~],
+ * Shift polling via [modifiers], and LOM Session clip creation via [js @filename tonnetz-lom.js].
  */
 export function buildTonnetzPatcherJson() {
   const root = createPatcherBuilder();
 
-  // --- Presentation Device Strip (420 x 169) ---
+  // --- Presentation Device Strip (480 x 169) ---
   root.addBox({
     id: 'obj-ui-title',
     maxclass: 'live.comment',
@@ -226,9 +226,9 @@ export function buildTonnetzPatcherJson() {
     fontsize: 13.0,
     fontface: 1,
     textjustification: 0,
-    patching_rect: [15.0, 15.0, 136.0, 22.0],
+    patching_rect: [15.0, 15.0, 120.0, 22.0],
     presentation: 1,
-    presentation_rect: [8.0, 6.0, 136.0, 22.0],
+    presentation_rect: [8.0, 6.0, 120.0, 22.0],
   });
 
   root.addBox({
@@ -238,9 +238,9 @@ export function buildTonnetzPatcherJson() {
     numoutlets: 2,
     ignoreclick: 1,
     parameter_enable: 1,
-    patching_rect: [160.0, 15.0, 50.0, 18.0],
+    patching_rect: [145.0, 15.0, 48.0, 18.0],
     presentation: 1,
-    presentation_rect: [160.0, 8.0, 50.0, 18.0],
+    presentation_rect: [134.0, 8.0, 48.0, 18.0],
     saved_attribute_attributes: {
       valueof: {
         parameter_longname: 'BPM Display',
@@ -264,9 +264,46 @@ export function buildTonnetzPatcherJson() {
     numoutlets: 0,
     fontsize: 10.0,
     textjustification: 0,
-    patching_rect: [214.0, 15.0, 32.0, 18.0],
+    patching_rect: [198.0, 15.0, 30.0, 18.0],
     presentation: 1,
-    presentation_rect: [214.0, 8.0, 32.0, 18.0],
+    presentation_rect: [184.0, 8.0, 30.0, 18.0],
+  });
+
+  root.addBox({
+    id: 'obj-ui-key-label',
+    maxclass: 'live.comment',
+    text: 'Key',
+    numinlets: 1,
+    numoutlets: 0,
+    fontsize: 10.0,
+    textjustification: 0,
+    patching_rect: [232.0, 15.0, 28.0, 18.0],
+    presentation: 1,
+    presentation_rect: [220.0, 8.0, 28.0, 18.0],
+  });
+
+  root.addBox({
+    id: 'obj-ui-transpose',
+    maxclass: 'live.menu',
+    numinlets: 1,
+    numoutlets: 3,
+    parameter_enable: 1,
+    patching_rect: [264.0, 15.0, 52.0, 20.0],
+    presentation: 1,
+    presentation_rect: [250.0, 7.0, 52.0, 20.0],
+    saved_attribute_attributes: {
+      valueof: {
+        parameter_longname: 'Key Transpose',
+        parameter_shortname: 'Key',
+        parameter_type: 2,
+        parameter_enum: ['C', 'C#', 'D', 'Eb', 'E', 'F', 'F#', 'G', 'Ab', 'A', 'Bb', 'B'],
+        parameter_mmax: 11.0,
+        parameter_initial_enable: 0,
+        parameter_initial: [0],
+        parameter_unitstyle: 9,
+        parameter_invisible: 2,
+      },
+    },
   });
 
   root.addBox({
@@ -278,9 +315,9 @@ export function buildTonnetzPatcherJson() {
     numinlets: 1,
     numoutlets: 2,
     parameter_enable: 0,
-    patching_rect: [264.0, 15.0, 110.0, 24.0],
+    patching_rect: [330.0, 15.0, 140.0, 24.0],
     presentation: 1,
-    presentation_rect: [264.0, 6.0, 148.0, 24.0],
+    presentation_rect: [316.0, 6.0, 156.0, 24.0],
   });
 
   root.addBox({
@@ -292,9 +329,9 @@ export function buildTonnetzPatcherJson() {
     fontsize: 13.0,
     fontface: 1,
     textjustification: 0,
-    patching_rect: [15.0, 50.0, 136.0, 24.0],
+    patching_rect: [15.0, 50.0, 148.0, 24.0],
     presentation: 1,
-    presentation_rect: [8.0, 36.0, 136.0, 28.0],
+    presentation_rect: [8.0, 34.0, 148.0, 24.0],
   });
 
   root.addBox({
@@ -305,9 +342,9 @@ export function buildTonnetzPatcherJson() {
     numoutlets: 0,
     fontsize: 10.0,
     textjustification: 0,
-    patching_rect: [160.0, 50.0, 240.0, 24.0],
+    patching_rect: [170.0, 50.0, 300.0, 24.0],
     presentation: 1,
-    presentation_rect: [152.0, 36.0, 260.0, 28.0],
+    presentation_rect: [162.0, 34.0, 310.0, 24.0],
   });
 
   root.addBox({
@@ -319,9 +356,9 @@ export function buildTonnetzPatcherJson() {
     numinlets: 1,
     numoutlets: 2,
     parameter_enable: 1,
-    patching_rect: [15.0, 90.0, 54.0, 24.0],
+    patching_rect: [15.0, 90.0, 50.0, 24.0],
     presentation: 1,
-    presentation_rect: [8.0, 76.0, 54.0, 26.0],
+    presentation_rect: [8.0, 72.0, 50.0, 26.0],
     saved_attribute_attributes: {
       valueof: {
         parameter_longname: 'Play',
@@ -345,9 +382,9 @@ export function buildTonnetzPatcherJson() {
     numinlets: 1,
     numoutlets: 2,
     parameter_enable: 1,
-    patching_rect: [75.0, 90.0, 54.0, 24.0],
+    patching_rect: [72.0, 90.0, 50.0, 24.0],
     presentation: 1,
-    presentation_rect: [68.0, 76.0, 54.0, 26.0],
+    presentation_rect: [62.0, 72.0, 50.0, 26.0],
     saved_attribute_attributes: {
       valueof: {
         parameter_longname: 'Loop',
@@ -371,9 +408,9 @@ export function buildTonnetzPatcherJson() {
     numinlets: 1,
     numoutlets: 2,
     parameter_enable: 1,
-    patching_rect: [135.0, 90.0, 54.0, 24.0],
+    patching_rect: [128.0, 90.0, 50.0, 24.0],
     presentation: 1,
-    presentation_rect: [128.0, 76.0, 54.0, 26.0],
+    presentation_rect: [116.0, 72.0, 50.0, 26.0],
     saved_attribute_attributes: {
       valueof: {
         parameter_longname: 'Sync',
@@ -396,9 +433,9 @@ export function buildTonnetzPatcherJson() {
     numinlets: 1,
     numoutlets: 3,
     parameter_enable: 1,
-    patching_rect: [195.0, 90.0, 96.0, 24.0],
+    patching_rect: [185.0, 90.0, 92.0, 24.0],
     presentation: 1,
-    presentation_rect: [190.0, 76.0, 96.0, 26.0],
+    presentation_rect: [172.0, 72.0, 92.0, 26.0],
     saved_attribute_attributes: {
       valueof: {
         parameter_longname: 'Octave',
@@ -415,14 +452,66 @@ export function buildTonnetzPatcherJson() {
   });
 
   root.addBox({
+    id: 'obj-ui-mute-chords',
+    maxclass: 'live.text',
+    mode: 1,
+    text: 'Chd Mute',
+    texton: 'Chd Mute',
+    numinlets: 1,
+    numoutlets: 2,
+    parameter_enable: 1,
+    patching_rect: [284.0, 90.0, 66.0, 24.0],
+    presentation: 1,
+    presentation_rect: [270.0, 72.0, 66.0, 26.0],
+    saved_attribute_attributes: {
+      valueof: {
+        parameter_longname: 'Mute Chords',
+        parameter_shortname: 'MuteChd',
+        parameter_type: 2,
+        parameter_enum: ['off', 'on'],
+        parameter_mmax: 1.0,
+        parameter_initial_enable: 0,
+        parameter_initial: [0],
+        parameter_invisible: 2,
+      },
+    },
+  });
+
+  root.addBox({
+    id: 'obj-ui-mute-melody',
+    maxclass: 'live.text',
+    mode: 1,
+    text: 'Mel Mute',
+    texton: 'Mel Mute',
+    numinlets: 1,
+    numoutlets: 2,
+    parameter_enable: 1,
+    patching_rect: [356.0, 90.0, 66.0, 24.0],
+    presentation: 1,
+    presentation_rect: [340.0, 72.0, 66.0, 26.0],
+    saved_attribute_attributes: {
+      valueof: {
+        parameter_longname: 'Mute Melody',
+        parameter_shortname: 'MuteMel',
+        parameter_type: 2,
+        parameter_enum: ['off', 'on'],
+        parameter_mmax: 1.0,
+        parameter_initial_enable: 0,
+        parameter_initial: [0],
+        parameter_invisible: 2,
+      },
+    },
+  });
+
+  root.addBox({
     id: 'obj-ui-velocity',
     maxclass: 'live.dial',
     numinlets: 1,
     numoutlets: 2,
     parameter_enable: 1,
-    patching_rect: [300.0, 82.0, 54.0, 44.0],
+    patching_rect: [430.0, 82.0, 56.0, 44.0],
     presentation: 1,
-    presentation_rect: [294.0, 68.0, 54.0, 44.0],
+    presentation_rect: [416.0, 64.0, 56.0, 44.0],
     saved_attribute_attributes: {
       valueof: {
         parameter_longname: 'Velocity',
@@ -439,6 +528,32 @@ export function buildTonnetzPatcherJson() {
   });
 
   root.addBox({
+    id: 'obj-ui-clip-target',
+    maxclass: 'live.tab',
+    num_lines_patching: 1,
+    num_lines_presentation: 1,
+    numinlets: 1,
+    numoutlets: 3,
+    parameter_enable: 1,
+    patching_rect: [15.0, 140.0, 148.0, 24.0],
+    presentation: 1,
+    presentation_rect: [8.0, 120.0, 148.0, 26.0],
+    saved_attribute_attributes: {
+      valueof: {
+        parameter_longname: 'Clip Target',
+        parameter_shortname: 'ClipTarget',
+        parameter_type: 2,
+        parameter_enum: ['All', 'Chords', 'Melody'],
+        parameter_mmax: 2.0,
+        parameter_initial_enable: 0,
+        parameter_initial: [0],
+        parameter_unitstyle: 9,
+        parameter_invisible: 2,
+      },
+    },
+  });
+
+  root.addBox({
     id: 'obj-ui-create-clip',
     maxclass: 'live.text',
     mode: 0,
@@ -447,9 +562,9 @@ export function buildTonnetzPatcherJson() {
     numinlets: 1,
     numoutlets: 2,
     parameter_enable: 0,
-    patching_rect: [15.0, 140.0, 110.0, 24.0],
+    patching_rect: [172.0, 140.0, 112.0, 24.0],
     presentation: 1,
-    presentation_rect: [8.0, 122.0, 136.0, 28.0],
+    presentation_rect: [164.0, 120.0, 112.0, 26.0],
   });
 
   root.addBox({
@@ -461,22 +576,36 @@ export function buildTonnetzPatcherJson() {
     numinlets: 1,
     numoutlets: 2,
     parameter_enable: 0,
-    patching_rect: [135.0, 140.0, 80.0, 24.0],
+    patching_rect: [292.0, 140.0, 72.0, 24.0],
     presentation: 1,
-    presentation_rect: [152.0, 122.0, 88.0, 28.0],
+    presentation_rect: [284.0, 120.0, 72.0, 26.0],
+  });
+
+  root.addBox({
+    id: 'obj-ui-preset',
+    maxclass: 'live.text',
+    mode: 0,
+    text: 'Preset ▸',
+    texton: 'Preset ▸',
+    numinlets: 1,
+    numoutlets: 2,
+    parameter_enable: 0,
+    patching_rect: [372.0, 140.0, 100.0, 24.0],
+    presentation: 1,
+    presentation_rect: [364.0, 120.0, 108.0, 26.0],
   });
 
   root.addBox({
     id: 'obj-ui-hint',
     maxclass: 'live.comment',
-    text: 'Hold Shift on lattice to stack chords',
+    text: 'Hold Shift on lattice to stack chords · Open Lattice for Split & Melody Roll',
     numinlets: 1,
     numoutlets: 0,
     fontsize: 10.0,
     textjustification: 0,
-    patching_rect: [225.0, 140.0, 180.0, 22.0],
+    patching_rect: [15.0, 170.0, 464.0, 18.0],
     presentation: 1,
-    presentation_rect: [248.0, 124.0, 164.0, 24.0],
+    presentation_rect: [8.0, 149.0, 464.0, 16.0],
   });
 
   // --- UI Control Routing ---
@@ -486,7 +615,7 @@ export function buildTonnetzPatcherJson() {
     text: 't b b',
     numinlets: 1,
     numoutlets: 2,
-    patching_rect: [264.0, 152.0, 40.0, 22.0],
+    patching_rect: [330.0, 185.0, 40.0, 22.0],
   });
 
   root.addBox({
@@ -495,7 +624,7 @@ export function buildTonnetzPatcherJson() {
     text: 'open',
     numinlets: 2,
     numoutlets: 1,
-    patching_rect: [286.0, 185.0, 38.0, 22.0],
+    patching_rect: [330.0, 215.0, 38.0, 22.0],
   });
 
   root.addBox({
@@ -504,7 +633,7 @@ export function buildTonnetzPatcherJson() {
     text: 'pcontrol',
     numinlets: 1,
     numoutlets: 1,
-    patching_rect: [286.0, 220.0, 56.0, 22.0],
+    patching_rect: [330.0, 245.0, 56.0, 22.0],
   });
 
   root.addBox({
@@ -513,7 +642,7 @@ export function buildTonnetzPatcherJson() {
     text: 'open_lattice',
     numinlets: 2,
     numoutlets: 1,
-    patching_rect: [350.0, 185.0, 82.0, 22.0],
+    patching_rect: [380.0, 215.0, 82.0, 22.0],
   });
 
   root.addBox({
@@ -522,7 +651,7 @@ export function buildTonnetzPatcherJson() {
     text: 'prepend cmd_play',
     numinlets: 1,
     numoutlets: 1,
-    patching_rect: [15.0, 185.0, 108.0, 22.0],
+    patching_rect: [15.0, 195.0, 108.0, 22.0],
   });
 
   root.addBox({
@@ -531,7 +660,7 @@ export function buildTonnetzPatcherJson() {
     text: 'prepend cmd_loop',
     numinlets: 1,
     numoutlets: 1,
-    patching_rect: [130.0, 185.0, 108.0, 22.0],
+    patching_rect: [130.0, 195.0, 108.0, 22.0],
   });
 
   root.addBox({
@@ -540,7 +669,7 @@ export function buildTonnetzPatcherJson() {
     text: 'prepend cmd_sync',
     numinlets: 1,
     numoutlets: 1,
-    patching_rect: [15.0, 220.0, 108.0, 22.0],
+    patching_rect: [15.0, 225.0, 108.0, 22.0],
   });
 
   root.addBox({
@@ -549,7 +678,7 @@ export function buildTonnetzPatcherJson() {
     text: 'prepend cmd_octave',
     numinlets: 1,
     numoutlets: 1,
-    patching_rect: [130.0, 220.0, 120.0, 22.0],
+    patching_rect: [130.0, 225.0, 120.0, 22.0],
   });
 
   root.addBox({
@@ -558,7 +687,43 @@ export function buildTonnetzPatcherJson() {
     text: 'prepend cmd_velocity',
     numinlets: 1,
     numoutlets: 1,
-    patching_rect: [330.0, 185.0, 126.0, 22.0],
+    patching_rect: [15.0, 255.0, 126.0, 22.0],
+  });
+
+  root.addBox({
+    id: 'obj-prep-transpose',
+    maxclass: 'newobj',
+    text: 'prepend cmd_transpose',
+    numinlets: 1,
+    numoutlets: 1,
+    patching_rect: [148.0, 255.0, 140.0, 22.0],
+  });
+
+  root.addBox({
+    id: 'obj-prep-clip-target',
+    maxclass: 'newobj',
+    text: 'prepend cmd_clip_target',
+    numinlets: 1,
+    numoutlets: 1,
+    patching_rect: [15.0, 285.0, 146.0, 22.0],
+  });
+
+  root.addBox({
+    id: 'obj-prep-mute-chords',
+    maxclass: 'newobj',
+    text: 'prepend cmd_mute_chords',
+    numinlets: 1,
+    numoutlets: 1,
+    patching_rect: [168.0, 285.0, 152.0, 22.0],
+  });
+
+  root.addBox({
+    id: 'obj-prep-mute-melody',
+    maxclass: 'newobj',
+    text: 'prepend cmd_mute_melody',
+    numinlets: 1,
+    numoutlets: 1,
+    patching_rect: [15.0, 315.0, 156.0, 22.0],
   });
 
   root.addBox({
@@ -567,7 +732,7 @@ export function buildTonnetzPatcherJson() {
     text: 'cmd_create_clip',
     numinlets: 2,
     numoutlets: 1,
-    patching_rect: [330.0, 220.0, 98.0, 22.0],
+    patching_rect: [178.0, 315.0, 98.0, 22.0],
   });
 
   root.addBox({
@@ -576,7 +741,16 @@ export function buildTonnetzPatcherJson() {
     text: 'cmd_panic',
     numinlets: 2,
     numoutlets: 1,
-    patching_rect: [440.0, 220.0, 72.0, 22.0],
+    patching_rect: [284.0, 315.0, 72.0, 22.0],
+  });
+
+  root.addBox({
+    id: 'obj-msg-preset',
+    maxclass: 'message',
+    text: 'cmd_preset 1',
+    numinlets: 2,
+    numoutlets: 1,
+    patching_rect: [364.0, 315.0, 86.0, 22.0],
   });
 
   // --- Floating Tonnetz Lattice Subpatcher ---
@@ -586,17 +760,17 @@ export function buildTonnetzPatcherJson() {
     text: 'p TonnetzLattice',
     numinlets: 2,
     numoutlets: 1,
-    patching_rect: [264.0, 270.0, 120.0, 22.0],
+    patching_rect: [264.0, 345.0, 120.0, 22.0],
     patcher: buildLatticeSubpatcher(),
   });
 
   root.addBox({
     id: 'obj-main-route',
     maxclass: 'newobj',
-    text: 'route note panic clip_create state_out status bpm_out loop_out sync_out play_out oct_out vel_out chord_out metro_ms metro_out',
+    text: 'route note panic clip_create state_out status bpm_out loop_out sync_out play_out oct_out vel_out chord_out transpose_out clip_target_out mute_chords_out mute_melody_out metro_ms metro_out',
     numinlets: 1,
-    numoutlets: 15,
-    patching_rect: [264.0, 310.0, 660.0, 22.0],
+    numoutlets: 19,
+    patching_rect: [264.0, 375.0, 860.0, 22.0],
   });
 
   // --- Lossless MIDI Thru & [flush]-Guarded MIDI Out ---
@@ -777,19 +951,19 @@ export function buildTonnetzPatcherJson() {
   root.addBox({
     id: 'obj-metro',
     maxclass: 'newobj',
-    text: 'metro 600',
+    text: 'metro 156',
     numinlets: 2,
     numoutlets: 1,
     patching_rect: [780.0, 365.0, 64.0, 22.0],
   });
 
   root.addBox({
-    id: 'obj-msg-beat-tick',
+    id: 'obj-msg-tick16-step',
     maxclass: 'message',
-    text: 'beat_tick',
+    text: 'tick16_step',
     numinlets: 2,
     numoutlets: 1,
-    patching_rect: [780.0, 405.0, 58.0, 22.0],
+    patching_rect: [780.0, 405.0, 76.0, 22.0],
   });
 
   // --- Live Tempo & Toggleable Transport Sync ---
@@ -956,7 +1130,16 @@ export function buildTonnetzPatcherJson() {
   });
 
   root.addBox({
-    id: 'obj-beat-int',
+    id: 'obj-tick16-mul',
+    maxclass: 'newobj',
+    text: '* 4.',
+    numinlets: 2,
+    numoutlets: 1,
+    patching_rect: [715.0, 390.0, 34.0, 22.0],
+  });
+
+  root.addBox({
+    id: 'obj-tick16-int',
     maxclass: 'newobj',
     text: 'int',
     numinlets: 2,
@@ -965,7 +1148,7 @@ export function buildTonnetzPatcherJson() {
   });
 
   root.addBox({
-    id: 'obj-chg-beat',
+    id: 'obj-chg-tick16',
     maxclass: 'newobj',
     text: 'change -1',
     numinlets: 1,
@@ -974,12 +1157,12 @@ export function buildTonnetzPatcherJson() {
   });
 
   root.addBox({
-    id: 'obj-prep-live-beat',
+    id: 'obj-prep-live-tick16',
     maxclass: 'newobj',
-    text: 'prepend live_beat',
+    text: 'prepend live_tick16',
     numinlets: 1,
     numoutlets: 1,
-    patching_rect: [715.0, 505.0, 108.0, 22.0],
+    patching_rect: [715.0, 505.0, 118.0, 22.0],
   });
 
   // --- Shift Key Modifier Polling ---
@@ -1047,10 +1230,20 @@ export function buildTonnetzPatcherJson() {
   root.addLine('obj-prep-oct', 0, 'obj-sub-lattice', 1);
   root.addLine('obj-ui-velocity', 0, 'obj-prep-vel', 0);
   root.addLine('obj-prep-vel', 0, 'obj-sub-lattice', 1);
+  root.addLine('obj-ui-transpose', 0, 'obj-prep-transpose', 0);
+  root.addLine('obj-prep-transpose', 0, 'obj-sub-lattice', 1);
+  root.addLine('obj-ui-clip-target', 0, 'obj-prep-clip-target', 0);
+  root.addLine('obj-prep-clip-target', 0, 'obj-sub-lattice', 1);
+  root.addLine('obj-ui-mute-chords', 0, 'obj-prep-mute-chords', 0);
+  root.addLine('obj-prep-mute-chords', 0, 'obj-sub-lattice', 1);
+  root.addLine('obj-ui-mute-melody', 0, 'obj-prep-mute-melody', 0);
+  root.addLine('obj-prep-mute-melody', 0, 'obj-sub-lattice', 1);
   root.addLine('obj-ui-create-clip', 0, 'obj-msg-create-clip', 0);
   root.addLine('obj-msg-create-clip', 0, 'obj-sub-lattice', 1);
   root.addLine('obj-ui-panic', 0, 'obj-msg-panic', 0);
   root.addLine('obj-msg-panic', 0, 'obj-sub-lattice', 1);
+  root.addLine('obj-ui-preset', 0, 'obj-msg-preset', 0);
+  root.addLine('obj-msg-preset', 0, 'obj-sub-lattice', 1);
 
   // Subpatcher -> main route
   root.addLine('obj-sub-lattice', 0, 'obj-main-route', 0);
@@ -1094,10 +1287,14 @@ export function buildTonnetzPatcherJson() {
   root.addLine('obj-main-route', 9, 'obj-ui-octave', 0);
   root.addLine('obj-main-route', 10, 'obj-ui-velocity', 0);
   root.addLine('obj-main-route', 11, 'obj-ui-chord', 0);
-  root.addLine('obj-main-route', 12, 'obj-metro', 1);
-  root.addLine('obj-main-route', 13, 'obj-metro', 0);
-  root.addLine('obj-metro', 0, 'obj-msg-beat-tick', 0);
-  root.addLine('obj-msg-beat-tick', 0, 'obj-sub-lattice', 1);
+  root.addLine('obj-main-route', 12, 'obj-ui-transpose', 0);
+  root.addLine('obj-main-route', 13, 'obj-ui-clip-target', 0);
+  root.addLine('obj-main-route', 14, 'obj-ui-mute-chords', 0);
+  root.addLine('obj-main-route', 15, 'obj-ui-mute-melody', 0);
+  root.addLine('obj-main-route', 16, 'obj-metro', 1);
+  root.addLine('obj-main-route', 17, 'obj-metro', 0);
+  root.addLine('obj-metro', 0, 'obj-msg-tick16-step', 0);
+  root.addLine('obj-msg-tick16-step', 0, 'obj-sub-lattice', 1);
 
   // Live tempo & transport sync
   root.addLine('obj-thisdevice', 0, 'obj-live-defer', 0);
@@ -1120,12 +1317,13 @@ export function buildTonnetzPatcherJson() {
   root.addLine('obj-prep-live-play', 0, 'obj-sub-lattice', 1);
   root.addLine('obj-tbi-play', 0, 'obj-tbb-beat-reset', 0);
   root.addLine('obj-tbb-beat-reset', 1, 'obj-msg-reset-beat-chg', 0);
-  root.addLine('obj-msg-reset-beat-chg', 0, 'obj-chg-beat', 0);
+  root.addLine('obj-msg-reset-beat-chg', 0, 'obj-chg-tick16', 0);
   root.addLine('obj-tbb-beat-reset', 0, 'obj-plugsync', 0);
-  root.addLine('obj-plugsync', 6, 'obj-beat-int', 0);
-  root.addLine('obj-beat-int', 0, 'obj-chg-beat', 0);
-  root.addLine('obj-chg-beat', 0, 'obj-prep-live-beat', 0);
-  root.addLine('obj-prep-live-beat', 0, 'obj-sub-lattice', 1);
+  root.addLine('obj-plugsync', 6, 'obj-tick16-mul', 0);
+  root.addLine('obj-tick16-mul', 0, 'obj-tick16-int', 0);
+  root.addLine('obj-tick16-int', 0, 'obj-chg-tick16', 0);
+  root.addLine('obj-chg-tick16', 0, 'obj-prep-live-tick16', 0);
+  root.addLine('obj-prep-live-tick16', 0, 'obj-sub-lattice', 1);
 
   // Shift modifier polling
   root.addLine('obj-mod-load', 0, 'obj-qmetro', 0);
@@ -1166,10 +1364,10 @@ export function buildTonnetzPatcherJson() {
       boxanimatetime: 200,
       enablehscroll: 1,
       enablevscroll: 1,
-      devicewidth: 420.0,
-      description: 'Tonnetz Studio interactive harmonic lattice MIDI effect for Ableton Live 12',
-      digest: 'Interactive Tonnetz harmonic lattice MIDI generator and clip creator',
-      tags: 'MIDI Tonnetz Chords Ableton Live',
+      devicewidth: 480.0,
+      description: 'Tonnetz Studio interactive harmonic lattice & melody MIDI effect for Ableton Live 12',
+      digest: 'Interactive Tonnetz harmonic lattice, key transpose, melody roll, and clip creator',
+      tags: 'MIDI Tonnetz Chords Melody Transpose Ableton Live',
       style: '',
       subpatcher_template: '',
       assistshowspatchername: 0,
@@ -1178,10 +1376,14 @@ export function buildTonnetzPatcherJson() {
       parameters: {
         'obj-pattr': ['Tonnetz State', 'TonnetzState', 0],
         'obj-ui-bpm': ['BPM Display', 'BPM', 0],
+        'obj-ui-clip-target': ['Clip Target', 'ClipTarget', 0],
         'obj-ui-loop': ['Loop', 'Loop', 0],
+        'obj-ui-mute-chords': ['Mute Chords', 'MuteChd', 0],
+        'obj-ui-mute-melody': ['Mute Melody', 'MuteMel', 0],
         'obj-ui-octave': ['Octave', 'Octave', 0],
         'obj-ui-play': ['Play', 'Play', 0],
         'obj-ui-sync': ['Sync', 'Sync', 0],
+        'obj-ui-transpose': ['Key Transpose', 'Key', 0],
         'obj-ui-velocity': ['Velocity', 'Vel', 0],
       },
       dependency_cache: [
@@ -1433,7 +1635,7 @@ function validatePatcherScope(body, scopeLabel, isRoot, errors) {
 /**
  * Validates structural Max patcher integrity recursively across root and subpatchers:
  * every box ID, inlet/outlet index bound on every patchline, subpatcher port parity,
- * and 420x169 root presentation bounding constraints.
+ * and 480x169 root presentation bounding constraints.
  */
 export function validatePatcherIntegrity(patcherJson) {
   const errors = [];

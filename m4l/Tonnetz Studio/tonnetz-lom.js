@@ -448,6 +448,18 @@ var __TonnetzLomBundle = (function (exports) {
       }
       return to.concat(ar || Array.prototype.slice.call(from));
   };
+  /** Clamps a MIDI note number into the valid 0..127 integer range. */
+  function clampMidiPitch(pitch) {
+      if (typeof pitch !== 'number' || !isFinite(pitch)) {
+          return 0;
+      }
+      var rounded = Math.round(pitch);
+      if (rounded <= 0)
+          return 0;
+      if (rounded >= 127)
+          return 127;
+      return rounded;
+  }
 
   (undefined && undefined.__read) || function (o, n) {
       var m = typeof Symbol === "function" && o[Symbol.iterator];
@@ -495,18 +507,6 @@ var __TonnetzLomBundle = (function (exports) {
       var rounded = Math.round(velocity);
       if (rounded < 1)
           return 1;
-      if (rounded > 127)
-          return 127;
-      return rounded;
-  }
-  /** Clamps a MIDI note number into the valid 0..127 integer range. */
-  function clampMidiPitch(pitch) {
-      if (typeof pitch !== 'number' || !isFinite(pitch)) {
-          return 0;
-      }
-      var rounded = Math.round(pitch);
-      if (rounded < 0)
-          return 0;
       if (rounded > 127)
           return 127;
       return rounded;
@@ -639,7 +639,10 @@ var __TonnetzLomBundle = (function (exports) {
           !Array.isArray(payload.notes) ||
           payload.notes.length === 0 ||
           safeTotalBeats <= 0) {
-          return failureResult(safeTotalBeats, 'Add at least one chord step before creating a MIDI clip.');
+          var emptyMsg = payload && payload.clipTarget === 'melody' && safeTotalBeats > 0
+              ? 'Add or generate melody notes before creating a MIDI clip.'
+              : 'Add at least one chord step before creating a MIDI clip.';
+          return failureResult(safeTotalBeats, emptyMsg);
       }
       if (typeof createLiveApi !== 'function') {
           return failureResult(safeTotalBeats, 'LiveAPI factory is unavailable.');

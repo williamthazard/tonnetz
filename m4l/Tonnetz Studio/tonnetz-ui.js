@@ -415,182 +415,6 @@ var __TonnetzUiBundle = (function (exports) {
   }
   installEs5Polyfills();
 
-  var DEFAULT_M4L_LAYOUT = {
-      headerHeight: 56,
-      stripHeight: 132,
-      padding: 14,
-  };
-  var DEFAULT_NODE_HIT_RADIUS = 22;
-  var DEFAULT_CANVAS_WIDTH = 860;
-  var DEFAULT_CANVAS_HEIGHT = 640;
-  var MIN_CANVAS_SIZE = 320;
-  var MAX_CANVAS_SIZE = 4096;
-  var BARYCENTRIC_EPSILON = 1e-9;
-  function sanitizePositive(value, fallback) {
-      return typeof value === 'number' && isFinite(value) && value > 0 ? value : fallback;
-  }
-  function sanitizeNonNegative(value, fallback) {
-      return typeof value === 'number' && isFinite(value) && value >= 0 ? value : fallback;
-  }
-  function clampCanvasDimension(value, fallback) {
-      if (typeof value !== 'number' || !isFinite(value) || value <= 0) {
-          return fallback;
-      }
-      if (value < MIN_CANVAS_SIZE) {
-          return MIN_CANVAS_SIZE;
-      }
-      if (value > MAX_CANVAS_SIZE) {
-          return MAX_CANVAS_SIZE;
-      }
-      return value;
-  }
-  /**
-   * Clamps positive finite canvas dimensions to `[320, 4096]`, falling back to `860×640`
-   * only when non-positive or non-finite so small windows preserve their real size.
-   */
-  function sanitizeCanvasSize(width, height) {
-      return {
-          width: clampCanvasDimension(width, DEFAULT_CANVAS_WIDTH),
-          height: clampCanvasDimension(height, DEFAULT_CANVAS_HEIGHT),
-      };
-  }
-  /**
-   * Computes an aspect-preserving viewport transform projecting Tonnetz lattice coordinates
-   * into the plot rectangle between the top header bar and bottom progression strip.
-   */
-  function computeViewportTransform(lattice, width, height, layout) {
-      if (layout === void 0) { layout = {}; }
-      var safeWidth = sanitizePositive(width, 860);
-      var safeHeight = sanitizePositive(height, 640);
-      var headerHeight = sanitizeNonNegative(layout.headerHeight !== undefined ? layout.headerHeight : DEFAULT_M4L_LAYOUT.headerHeight, DEFAULT_M4L_LAYOUT.headerHeight);
-      var stripHeight = sanitizeNonNegative(layout.stripHeight !== undefined ? layout.stripHeight : DEFAULT_M4L_LAYOUT.stripHeight, DEFAULT_M4L_LAYOUT.stripHeight);
-      var padding = sanitizeNonNegative(layout.padding !== undefined ? layout.padding : DEFAULT_M4L_LAYOUT.padding, DEFAULT_M4L_LAYOUT.padding);
-      var plotX = padding;
-      var plotY = headerHeight + padding;
-      var plotWidth = Math.max(1, safeWidth - padding * 2);
-      var plotHeight = Math.max(1, safeHeight - headerHeight - stripHeight - padding * 2);
-      var vb = lattice.viewBox;
-      var vbWidth = sanitizePositive(vb.width, 1);
-      var vbHeight = sanitizePositive(vb.height, 1);
-      var scale = Math.min(plotWidth / vbWidth, plotHeight / vbHeight);
-      var offsetX = plotX + (plotWidth - vbWidth * scale) / 2 - vb.minX * scale;
-      var offsetY = plotY + (plotHeight - vbHeight * scale) / 2 - vb.minY * scale;
-      return {
-          width: safeWidth,
-          height: safeHeight,
-          headerHeight: headerHeight,
-          stripHeight: stripHeight,
-          padding: padding,
-          plotX: plotX,
-          plotY: plotY,
-          plotWidth: plotWidth,
-          plotHeight: plotHeight,
-          scale: scale,
-          offsetX: offsetX,
-          offsetY: offsetY,
-      };
-  }
-  /** Projects Tonnetz lattice coordinates into canvas pixel coordinates. */
-  function latticeToScreen(x, y, transform) {
-      return {
-          x: x * transform.scale + transform.offsetX,
-          y: y * transform.scale + transform.offsetY,
-      };
-  }
-  /** Projects canvas pixel coordinates back into Tonnetz lattice coordinates. */
-  function screenToLattice(screenX, screenY, transform) {
-      var safeScale = transform.scale > 0 ? transform.scale : 1;
-      return {
-          x: (screenX - transform.offsetX) / safeScale,
-          y: (screenY - transform.offsetY) / safeScale,
-      };
-  }
-  function edgeCross2D(p1, p2, p3) {
-      return (p1.x - p3.x) * (p2.y - p3.y) - (p2.x - p3.x) * (p1.y - p3.y);
-  }
-  /** Exact 2D barycentric edge-sign test for triangle containment (rejects degenerate triangles). */
-  function pointInTriangle(point, a, b, c) {
-      var area2 = (b.x - a.x) * (c.y - a.y) - (c.x - a.x) * (b.y - a.y);
-      if (Math.abs(area2) <= BARYCENTRIC_EPSILON) {
-          return false;
-      }
-      var d1 = edgeCross2D(point, a, b);
-      var d2 = edgeCross2D(point, b, c);
-      var d3 = edgeCross2D(point, c, a);
-      var hasNeg = d1 < -BARYCENTRIC_EPSILON || d2 < -BARYCENTRIC_EPSILON || d3 < -BARYCENTRIC_EPSILON;
-      var hasPos = d1 > BARYCENTRIC_EPSILON || d2 > BARYCENTRIC_EPSILON || d3 > BARYCENTRIC_EPSILON;
-      return !(hasNeg && hasPos);
-  }
-  /**
-   * Hit-tests a canvas pixel point against the Tonnetz lattice inside the active plot rect.
-   * Pitch node vertices within `nodeRadius` (lattice units) take strict priority over triangles.
-   */
-  function hitTestLattice(screenX, screenY, lattice, transform, nodeRadius) {
-      if (nodeRadius === void 0) { nodeRadius = DEFAULT_NODE_HIT_RADIUS; }
-      if (typeof screenX !== 'number' ||
-          typeof screenY !== 'number' ||
-          !isFinite(screenX) ||
-          !isFinite(screenY) ||
-          transform.scale <= 0) {
-          return null;
-      }
-      if (screenX < transform.plotX ||
-          screenX > transform.plotX + transform.plotWidth ||
-          screenY < transform.headerHeight ||
-          screenY >= transform.height - transform.stripHeight ||
-          screenY < transform.plotY ||
-          screenY > transform.plotY + transform.plotHeight) {
-          return null;
-      }
-      var pt = screenToLattice(screenX, screenY, transform);
-      if (typeof nodeRadius === 'number' && isFinite(nodeRadius) && nodeRadius > 0) {
-          var radiusSq = nodeRadius * nodeRadius;
-          var closestNode = null;
-          var closestDistSq = Infinity;
-          for (var i = 0; i < lattice.nodes.length; i++) {
-              var node = lattice.nodes[i];
-              var dx = pt.x - node.x;
-              var dy = pt.y - node.y;
-              var distSq = dx * dx + dy * dy;
-              if (distSq <= radiusSq && distSq < closestDistSq) {
-                  closestDistSq = distSq;
-                  closestNode = node;
-              }
-          }
-          if (closestNode) {
-              return { kind: 'node', u: closestNode.u, v: closestNode.v };
-          }
-      }
-      for (var i = 0; i < lattice.triangles.length; i++) {
-          var tri = lattice.triangles[i];
-          if (pointInTriangle(pt, tri.vertices[0], tri.vertices[1], tri.vertices[2])) {
-              return { kind: 'triangle', u: tri.u, v: tri.v, quality: tri.quality };
-          }
-      }
-      return null;
-  }
-  /**
-   * Finds the topmost (last-registered) interactive UI hit region containing `(x, y)`.
-   */
-  function findHitRegion(x, y, regions) {
-      if (typeof x !== 'number' || typeof y !== 'number' || !isFinite(x) || !isFinite(y)) {
-          return null;
-      }
-      for (var i = regions.length - 1; i >= 0; i--) {
-          var region = regions[i];
-          if (region.width <= 0 || region.height <= 0) {
-              continue;
-          }
-          if (x >= region.x &&
-              x < region.x + region.width &&
-              y >= region.y &&
-              y < region.y + region.height) {
-              return region;
-          }
-      }
-      return null;
-  }
-
   var __values$1 = (undefined && undefined.__values) || function(o) {
       var s = typeof Symbol === "function" && Symbol.iterator, m = s && o[s], i = 0;
       if (m) return m.call(o);
@@ -648,10 +472,32 @@ var __TonnetzUiBundle = (function (exports) {
   var X_UNIT_MIN = -3.5;
   var X_UNIT_MAX = 3.5;
   function normalizePc(pc) {
-      return ((pc % 12) + 12) % 12;
+      if (typeof pc !== 'number' || !isFinite(pc)) {
+          return 0;
+      }
+      var rounded = Math.round(pc);
+      var mod = ((rounded % 12) + 12) % 12;
+      return mod === 0 ? 0 : mod;
   }
-  function pitchClassAt(u, v) {
-      return normalizePc(7 * u + 4 * v);
+  function normalizeTranspose(transpose) {
+      if (transpose === void 0) { transpose = 0; }
+      return normalizePc(transpose);
+  }
+  /** Clamps a MIDI note number into the valid 0..127 integer range. */
+  function clampMidiPitch(pitch) {
+      if (typeof pitch !== 'number' || !isFinite(pitch)) {
+          return 0;
+      }
+      var rounded = Math.round(pitch);
+      if (rounded <= 0)
+          return 0;
+      if (rounded >= 127)
+          return 127;
+      return rounded;
+  }
+  function pitchClassAt(u, v, transpose) {
+      if (transpose === void 0) { transpose = 0; }
+      return normalizePc(7 * u + 4 * v + normalizeTranspose(transpose));
   }
   function axialToScreen(u, v) {
       return {
@@ -670,15 +516,17 @@ var __TonnetzUiBundle = (function (exports) {
           ? nodeId(target.u, target.v)
           : triangleId(target.u, target.v, target.quality);
   }
-  function buildTonnetzLattice() {
+  function buildTonnetzLattice(transpose) {
       var e_1, _a;
+      if (transpose === void 0) { transpose = 0; }
+      var safeTranspose = normalizeTranspose(transpose);
       var nodes = [];
       var nodeById = new Map();
       for (var v = V_MAX; v >= V_MIN; v--) {
           var uMin = Math.ceil(X_UNIT_MIN - 0.5 * v);
           var uMax = Math.floor(X_UNIT_MAX - 0.5 * v);
           for (var u = uMin; u <= uMax; u++) {
-              var pc = pitchClassAt(u, v);
+              var pc = pitchClassAt(u, v, safeTranspose);
               var _b = axialToScreen(u, v), x = _b.x, y = _b.y;
               var id = nodeId(u, v);
               var node = {
@@ -783,26 +631,29 @@ var __TonnetzUiBundle = (function (exports) {
           },
       };
   }
-  function getTargetPitchClasses(target) {
-      var root = pitchClassAt(target.u, target.v);
+  function getTargetPitchClasses(target, transpose) {
+      if (transpose === void 0) { transpose = 0; }
+      var root = pitchClassAt(target.u, target.v, transpose);
       if (target.kind === 'node') {
           return [root];
       }
       var thirdOffset = target.quality === 'M' ? 4 : 3;
       return [root, normalizePc(root + thirdOffset), normalizePc(root + 7)];
   }
-  function getTargetRootPc(target) {
-      return pitchClassAt(target.u, target.v);
+  function getTargetRootPc(target, transpose) {
+      if (transpose === void 0) { transpose = 0; }
+      return pitchClassAt(target.u, target.v, transpose);
   }
-  function getTargetsPitchClasses(targets) {
+  function getTargetsPitchClasses(targets, transpose) {
       var e_2, _a, e_3, _b;
+      if (transpose === void 0) { transpose = 0; }
       var seen = new Set();
       var ordered = [];
       try {
           for (var targets_1 = __values$1(targets), targets_1_1 = targets_1.next(); !targets_1_1.done; targets_1_1 = targets_1.next()) {
               var target = targets_1_1.value;
               try {
-                  for (var _c = (e_3 = void 0, __values$1(getTargetPitchClasses(target))), _d = _c.next(); !_d.done; _d = _c.next()) {
+                  for (var _c = (e_3 = void 0, __values$1(getTargetPitchClasses(target, transpose))), _d = _c.next(); !_d.done; _d = _c.next()) {
                       var pc = _d.value;
                       if (!seen.has(pc)) {
                           seen.add(pc);
@@ -892,6 +743,27 @@ var __TonnetzUiBundle = (function (exports) {
   function midiToNoteName(midi) {
       var octave = Math.floor(midi / 12) - 1;
       return "".concat(PITCH_NAMES[normalizePc(midi)]).concat(octave);
+  }
+  /**
+   * Returns the register-locked semitone shift matching `voiceChord`'s F3..E4 anchor
+   * break at pitch class 5 so chord-to-melody intervals remain identical across all 12 keys.
+   */
+  function melodyTransposeShift(transpose) {
+      if (transpose === void 0) { transpose = 0; }
+      var t = normalizeTranspose(transpose);
+      return t >= 5 ? t - 12 : t;
+  }
+  /** Voices an untransposed base-C melody MIDI pitch into the active key and octave offset. */
+  function voiceMelodyNote(baseMidi, transpose, octaveOffset) {
+      if (transpose === void 0) { transpose = 0; }
+      if (octaveOffset === void 0) { octaveOffset = 0; }
+      if (typeof baseMidi !== 'number' || !isFinite(baseMidi)) {
+          return 0;
+      }
+      var safeOctave = typeof octaveOffset === 'number' && isFinite(octaveOffset)
+          ? Math.round(octaveOffset)
+          : 0;
+      return clampMidiPitch(baseMidi + melodyTransposeShift(transpose) + safeOctave * 12);
   }
 
   var __read$2 = (undefined && undefined.__read) || function (o, n) {
@@ -1076,18 +948,61 @@ var __TonnetzUiBundle = (function (exports) {
           noteNames: noteNames,
       };
   }
-  function describeTargets(targets) {
+  function describeTargets(targets, transpose) {
+      if (transpose === void 0) { transpose = 0; }
       if (targets.length === 0) {
           return { label: '—', root: null, bass: null, pitchClasses: [], noteNames: [] };
       }
-      var pcs = getTargetsPitchClasses(targets);
-      var preferredRoot = getTargetRootPc(targets[0]);
+      var pcs = getTargetsPitchClasses(targets, transpose);
+      var preferredRoot = getTargetRootPc(targets[0], transpose);
       return identifyChord(pcs, preferredRoot);
   }
 
+  var TICKS_PER_BEAT_16 = 4;
+  var MIN_STEP_BEATS = 0.25;
+  var MAX_STEP_BEATS = 16;
+  var MAX_STEP_TICKS_16 = MAX_STEP_BEATS * TICKS_PER_BEAT_16;
+  var TICK_FLOAT_EPSILON$1 = 1e-9;
   var DEFAULT_MIDI_VELOCITY$1 = 96;
   function getSafeStepBeats(beats) {
       return typeof beats === 'number' && isFinite(beats) && beats > 0 ? beats : 0;
+  }
+  /** Converts quarter-note beats to rounded 16th-note ticks (`tick16`). */
+  function beatToTick16(beat) {
+      if (typeof beat !== 'number' || !isFinite(beat)) {
+          return 0;
+      }
+      var tick = Math.round(beat * TICKS_PER_BEAT_16);
+      return tick === 0 ? 0 : tick;
+  }
+  /** Converts 16th-note ticks (`tick16`) back to quarter-note beats. */
+  function tick16ToBeat(tick16) {
+      if (typeof tick16 !== 'number' || !isFinite(tick16)) {
+          return 0;
+      }
+      var beat = tick16 / TICKS_PER_BEAT_16;
+      return beat === 0 ? 0 : beat;
+  }
+  /** Clamps and quantizes a step duration to [0.25, 16] beats in 0.25-beat increments. */
+  function sanitizeStepBeats(beats) {
+      if (typeof beats !== 'number' || !isFinite(beats)) {
+          return 2;
+      }
+      var clamped = Math.min(MAX_STEP_BEATS, Math.max(MIN_STEP_BEATS, beats));
+      var ticks = Math.round(clamped * TICKS_PER_BEAT_16);
+      var safeTicks = Math.min(MAX_STEP_TICKS_16, Math.max(1, ticks));
+      return tick16ToBeat(safeTicks);
+  }
+  /** Validates that a value is a finite step duration in [0.25, 16] quantized to 0.25 beats. */
+  function isValidStepBeats(value) {
+      if (typeof value !== 'number' || !isFinite(value)) {
+          return false;
+      }
+      if (value < MIN_STEP_BEATS || value > MAX_STEP_BEATS) {
+          return false;
+      }
+      var scaled = value * TICKS_PER_BEAT_16;
+      return Math.abs(scaled - Math.round(scaled)) < TICK_FLOAT_EPSILON$1;
   }
   /** Clamps MIDI velocity to 1..127, defaulting non-finite or undefined values to 96. */
   function clampMidiVelocity(velocity) {
@@ -1101,20 +1016,9 @@ var __TonnetzUiBundle = (function (exports) {
           return 127;
       return rounded;
   }
-  /** Clamps a MIDI note number into the valid 0..127 integer range. */
-  function clampMidiPitch(pitch) {
-      if (typeof pitch !== 'number' || !isFinite(pitch)) {
-          return 0;
-      }
-      var rounded = Math.round(pitch);
-      if (rounded < 0)
-          return 0;
-      if (rounded > 127)
-          return 127;
-      return rounded;
-  }
   /** Builds cumulative [startBeat, endBeat) spans and recognized chord labels for each step. */
-  function buildStepBeatRanges(steps) {
+  function buildStepBeatRanges(steps, transpose) {
+      if (transpose === void 0) { transpose = 0; }
       var ranges = [];
       var cursor = 0;
       for (var i = 0; i < steps.length; i++) {
@@ -1128,7 +1032,7 @@ var __TonnetzUiBundle = (function (exports) {
               startBeat: startBeat,
               endBeat: endBeat,
               beats: step.beats,
-              label: describeTargets(step.targets).label,
+              label: describeTargets(step.targets, transpose).label,
           });
           cursor = endBeat;
       }
@@ -1146,9 +1050,10 @@ var __TonnetzUiBundle = (function (exports) {
    * Generates sorted beat-timeline MIDI note events across steps while preserving
    * each step's first-selected bass anchor inversion.
    */
-  function buildProgressionNoteEvents(steps, octave, velocity) {
+  function buildProgressionNoteEvents(steps, octave, velocity, transpose) {
+      if (transpose === void 0) { transpose = 0; }
       var safeVelocity = clampMidiVelocity(velocity);
-      var ranges = buildStepBeatRanges(steps);
+      var ranges = buildStepBeatRanges(steps, transpose);
       var events = [];
       for (var i = 0; i < steps.length; i++) {
           var step = steps[i];
@@ -1157,8 +1062,8 @@ var __TonnetzUiBundle = (function (exports) {
           if (step.targets.length === 0 || durationBeats <= 0) {
               continue;
           }
-          var pcs = getTargetsPitchClasses(step.targets);
-          var rootPc = getTargetRootPc(step.targets[0]);
+          var pcs = getTargetsPitchClasses(step.targets, transpose);
+          var rootPc = getTargetRootPc(step.targets[0], transpose);
           var pitches = voiceChord(pcs, rootPc, octave);
           for (var j = 0; j < pitches.length; j++) {
               events.push({
@@ -1173,39 +1078,1097 @@ var __TonnetzUiBundle = (function (exports) {
       }
       return events;
   }
-  /** Maps a non-negative beat position onto an active step index and intra-step beat offset. */
+  /**
+   * Filters, trims to `[0, totalBeats)`, clamps velocity, voices, and sorts melody note events.
+   */
+  function buildMelodyNoteEvents(melody, totalBeats, octave, velocity, transpose) {
+      if (velocity === void 0) { velocity = DEFAULT_MIDI_VELOCITY$1; }
+      if (transpose === void 0) { transpose = 0; }
+      if (!Array.isArray(melody) ||
+          melody.length === 0 ||
+          typeof totalBeats !== 'number' ||
+          !isFinite(totalBeats) ||
+          totalBeats <= 0) {
+          return [];
+      }
+      var defaultVelocity = clampMidiVelocity(velocity);
+      var events = [];
+      for (var i = 0; i < melody.length; i++) {
+          var note = melody[i];
+          if (!note || typeof note !== 'object') {
+              continue;
+          }
+          if (typeof note.startBeat !== 'number' ||
+              !isFinite(note.startBeat) ||
+              note.startBeat < 0 ||
+              note.startBeat >= totalBeats) {
+              continue;
+          }
+          if (typeof note.durationBeats !== 'number' ||
+              !isFinite(note.durationBeats) ||
+              note.durationBeats <= 0) {
+              continue;
+          }
+          if (typeof note.midi !== 'number' || !isFinite(note.midi)) {
+              continue;
+          }
+          var remainingBeats = totalBeats - note.startBeat;
+          var durationBeats = note.durationBeats < remainingBeats ? note.durationBeats : remainingBeats;
+          if (durationBeats <= TICK_FLOAT_EPSILON$1) {
+              continue;
+          }
+          var pitch = voiceMelodyNote(note.midi, transpose, octave);
+          var noteVelocity = typeof note.velocity === 'number' && isFinite(note.velocity)
+              ? clampMidiVelocity(note.velocity)
+              : defaultVelocity;
+          events.push({
+              pitch: pitch,
+              startBeat: note.startBeat === 0 ? 0 : note.startBeat,
+              durationBeats: durationBeats,
+              velocity: noteVelocity,
+              label: midiToNoteName(pitch),
+              stepIndex: -1,
+          });
+      }
+      events.sort(function (a, b) { return a.startBeat - b.startBeat || a.pitch - b.pitch; });
+      return events;
+  }
+  /** Maps a non-negative beat position onto an active step index and intra-step beat offset using tick16 math. */
   function resolveStepAtBeat(steps, beat, loop) {
       if (steps.length === 0 || typeof beat !== 'number' || !isFinite(beat) || beat < 0) {
           return null;
       }
-      var totalBeats = getTotalBeats(steps);
-      if (totalBeats <= 0) {
+      var totalTicks = 0;
+      var stepTicks = [];
+      for (var i = 0; i < steps.length; i++) {
+          var safeBeats = getSafeStepBeats(steps[i].beats);
+          var ticks = safeBeats > 0 ? beatToTick16(safeBeats) : 0;
+          stepTicks.push(ticks);
+          totalTicks += ticks;
+      }
+      if (totalTicks <= 0) {
           return null;
       }
-      var targetBeat = beat;
+      var rawBeatTicks = beat * TICKS_PER_BEAT_16;
+      var nearestBeatTick = Math.round(rawBeatTicks);
+      var targetTicks = Math.abs(rawBeatTicks - nearestBeatTick) < TICK_FLOAT_EPSILON$1
+          ? nearestBeatTick
+          : rawBeatTicks;
       if (loop) {
-          targetBeat = beat % totalBeats;
-          if (targetBeat === 0 || targetBeat >= totalBeats) {
-              targetBeat = 0;
+          targetTicks = targetTicks % totalTicks;
+          var nearestWrapped = Math.round(targetTicks);
+          if (Math.abs(targetTicks - nearestWrapped) < TICK_FLOAT_EPSILON$1) {
+              targetTicks = nearestWrapped;
+          }
+          if (targetTicks === 0 || targetTicks >= totalTicks) {
+              targetTicks = 0;
           }
       }
-      else if (targetBeat >= totalBeats) {
+      else if (targetTicks >= totalTicks) {
           return null;
       }
-      var cursor = 0;
-      for (var i = 0; i < steps.length; i++) {
-          var duration = getSafeStepBeats(steps[i].beats);
-          var startBeat = cursor;
-          var endBeat = startBeat + duration;
-          if (targetBeat >= startBeat && targetBeat < endBeat) {
+      var cursorTick = 0;
+      for (var i = 0; i < stepTicks.length; i++) {
+          var ticks = stepTicks[i];
+          var startTick = cursorTick;
+          var endTick = startTick + ticks;
+          if (targetTicks >= startTick && targetTicks < endTick) {
+              var rawBeatInStep = (targetTicks - startTick) / TICKS_PER_BEAT_16;
+              var beatInStep = Math.abs(rawBeatInStep) < TICK_FLOAT_EPSILON$1 ? 0 : rawBeatInStep;
               return {
                   stepIndex: i,
-                  beatInStep: targetBeat - startBeat,
+                  beatInStep: beatInStep,
               };
           }
-          cursor = endBeat;
+          cursorTick = endTick;
       }
       return null;
+  }
+
+  var DEFAULT_M4L_LAYOUT = {
+      headerHeight: 56,
+      stripHeight: 132,
+      padding: 14,
+  };
+  var DEFAULT_NODE_HIT_RADIUS = 22;
+  var DEFAULT_MELODY_ROLL_LOW_MIDI = 60;
+  var DEFAULT_MELODY_ROLL_ROWS = 24;
+  var DEFAULT_CANVAS_WIDTH = 860;
+  var DEFAULT_CANVAS_HEIGHT = 640;
+  var MIN_CANVAS_SIZE = 320;
+  var MAX_CANVAS_SIZE = 4096;
+  var BARYCENTRIC_EPSILON = 1e-9;
+  function sanitizePositive(value, fallback) {
+      return typeof value === 'number' && isFinite(value) && value > 0 ? value : fallback;
+  }
+  function sanitizeNonNegative(value, fallback) {
+      return typeof value === 'number' && isFinite(value) && value >= 0 ? value : fallback;
+  }
+  function clampCanvasDimension(value, fallback) {
+      if (typeof value !== 'number' || !isFinite(value) || value <= 0) {
+          return fallback;
+      }
+      if (value < MIN_CANVAS_SIZE) {
+          return MIN_CANVAS_SIZE;
+      }
+      if (value > MAX_CANVAS_SIZE) {
+          return MAX_CANVAS_SIZE;
+      }
+      return value;
+  }
+  /**
+   * Clamps positive finite canvas dimensions to `[320, 4096]`, falling back to `860×640`
+   * only when non-positive or non-finite so small windows preserve their real size.
+   */
+  function sanitizeCanvasSize(width, height) {
+      return {
+          width: clampCanvasDimension(width, DEFAULT_CANVAS_WIDTH),
+          height: clampCanvasDimension(height, DEFAULT_CANVAS_HEIGHT),
+      };
+  }
+  /**
+   * Computes an aspect-preserving viewport transform projecting Tonnetz lattice coordinates
+   * into the plot rectangle between the top header bar and bottom progression strip.
+   */
+  function computeViewportTransform(lattice, width, height, layout) {
+      if (layout === void 0) { layout = {}; }
+      var safeWidth = sanitizePositive(width, 860);
+      var safeHeight = sanitizePositive(height, 640);
+      var headerHeight = sanitizeNonNegative(layout.headerHeight !== undefined ? layout.headerHeight : DEFAULT_M4L_LAYOUT.headerHeight, DEFAULT_M4L_LAYOUT.headerHeight);
+      var stripHeight = sanitizeNonNegative(layout.stripHeight !== undefined ? layout.stripHeight : DEFAULT_M4L_LAYOUT.stripHeight, DEFAULT_M4L_LAYOUT.stripHeight);
+      var padding = sanitizeNonNegative(layout.padding !== undefined ? layout.padding : DEFAULT_M4L_LAYOUT.padding, DEFAULT_M4L_LAYOUT.padding);
+      var plotX = padding;
+      var plotY = headerHeight + padding;
+      var plotWidth = Math.max(1, safeWidth - padding * 2);
+      var plotHeight = Math.max(1, safeHeight - headerHeight - stripHeight - padding * 2);
+      var vb = lattice.viewBox;
+      var vbWidth = sanitizePositive(vb.width, 1);
+      var vbHeight = sanitizePositive(vb.height, 1);
+      var scale = Math.min(plotWidth / vbWidth, plotHeight / vbHeight);
+      var offsetX = plotX + (plotWidth - vbWidth * scale) / 2 - vb.minX * scale;
+      var offsetY = plotY + (plotHeight - vbHeight * scale) / 2 - vb.minY * scale;
+      return {
+          width: safeWidth,
+          height: safeHeight,
+          headerHeight: headerHeight,
+          stripHeight: stripHeight,
+          padding: padding,
+          plotX: plotX,
+          plotY: plotY,
+          plotWidth: plotWidth,
+          plotHeight: plotHeight,
+          scale: scale,
+          offsetX: offsetX,
+          offsetY: offsetY,
+      };
+  }
+  /** Projects Tonnetz lattice coordinates into canvas pixel coordinates. */
+  function latticeToScreen(x, y, transform) {
+      return {
+          x: x * transform.scale + transform.offsetX,
+          y: y * transform.scale + transform.offsetY,
+      };
+  }
+  /** Projects canvas pixel coordinates back into Tonnetz lattice coordinates. */
+  function screenToLattice(screenX, screenY, transform) {
+      var safeScale = transform.scale > 0 ? transform.scale : 1;
+      return {
+          x: (screenX - transform.offsetX) / safeScale,
+          y: (screenY - transform.offsetY) / safeScale,
+      };
+  }
+  function edgeCross2D(p1, p2, p3) {
+      return (p1.x - p3.x) * (p2.y - p3.y) - (p2.x - p3.x) * (p1.y - p3.y);
+  }
+  /** Exact 2D barycentric edge-sign test for triangle containment (rejects degenerate triangles). */
+  function pointInTriangle(point, a, b, c) {
+      var area2 = (b.x - a.x) * (c.y - a.y) - (c.x - a.x) * (b.y - a.y);
+      if (Math.abs(area2) <= BARYCENTRIC_EPSILON) {
+          return false;
+      }
+      var d1 = edgeCross2D(point, a, b);
+      var d2 = edgeCross2D(point, b, c);
+      var d3 = edgeCross2D(point, c, a);
+      var hasNeg = d1 < -BARYCENTRIC_EPSILON || d2 < -BARYCENTRIC_EPSILON || d3 < -BARYCENTRIC_EPSILON;
+      var hasPos = d1 > BARYCENTRIC_EPSILON || d2 > BARYCENTRIC_EPSILON || d3 > BARYCENTRIC_EPSILON;
+      return !(hasNeg && hasPos);
+  }
+  /**
+   * Hit-tests a canvas pixel point against the Tonnetz lattice inside the active plot rect.
+   * Pitch node vertices within `nodeRadius` (lattice units) take strict priority over triangles.
+   */
+  function hitTestLattice(screenX, screenY, lattice, transform, nodeRadius) {
+      if (nodeRadius === void 0) { nodeRadius = DEFAULT_NODE_HIT_RADIUS; }
+      if (typeof screenX !== 'number' ||
+          typeof screenY !== 'number' ||
+          !isFinite(screenX) ||
+          !isFinite(screenY) ||
+          transform.scale <= 0) {
+          return null;
+      }
+      if (screenX < transform.plotX ||
+          screenX > transform.plotX + transform.plotWidth ||
+          screenY < transform.headerHeight ||
+          screenY >= transform.height - transform.stripHeight ||
+          screenY < transform.plotY ||
+          screenY > transform.plotY + transform.plotHeight) {
+          return null;
+      }
+      var pt = screenToLattice(screenX, screenY, transform);
+      if (typeof nodeRadius === 'number' && isFinite(nodeRadius) && nodeRadius > 0) {
+          var radiusSq = nodeRadius * nodeRadius;
+          var closestNode = null;
+          var closestDistSq = Infinity;
+          for (var i = 0; i < lattice.nodes.length; i++) {
+              var node = lattice.nodes[i];
+              var dx = pt.x - node.x;
+              var dy = pt.y - node.y;
+              var distSq = dx * dx + dy * dy;
+              if (distSq <= radiusSq && distSq < closestDistSq) {
+                  closestDistSq = distSq;
+                  closestNode = node;
+              }
+          }
+          if (closestNode) {
+              return { kind: 'node', u: closestNode.u, v: closestNode.v };
+          }
+      }
+      for (var i = 0; i < lattice.triangles.length; i++) {
+          var tri = lattice.triangles[i];
+          if (pointInTriangle(pt, tri.vertices[0], tri.vertices[1], tri.vertices[2])) {
+              return { kind: 'triangle', u: tri.u, v: tri.v, quality: tri.quality };
+          }
+      }
+      return null;
+  }
+  /**
+   * Finds the topmost (last-registered) interactive UI hit region containing `(x, y)`.
+   */
+  function findHitRegion(x, y, regions) {
+      if (typeof x !== 'number' || typeof y !== 'number' || !isFinite(x) || !isFinite(y)) {
+          return null;
+      }
+      for (var i = regions.length - 1; i >= 0; i--) {
+          var region = regions[i];
+          if (region.width <= 0 || region.height <= 0) {
+              continue;
+          }
+          if (x >= region.x &&
+              x < region.x + region.width &&
+              y >= region.y &&
+              y < region.y + region.height) {
+              return region;
+          }
+      }
+      return null;
+  }
+  /**
+   * Maps a Melody Roll row index (0 = top highest pitch) to an untransposed base-C MIDI pitch.
+   * Returns `null` when `rowIndex` is out of `[0, rowCount)`.
+   */
+  function melodyRollRowPitch(rowIndex, baseLowMidi, rowCount) {
+      if (baseLowMidi === void 0) { baseLowMidi = DEFAULT_MELODY_ROLL_LOW_MIDI; }
+      if (rowCount === void 0) { rowCount = DEFAULT_MELODY_ROLL_ROWS; }
+      if (typeof rowIndex !== 'number' ||
+          !isFinite(rowIndex) ||
+          typeof rowCount !== 'number' ||
+          !isFinite(rowCount) ||
+          rowCount <= 0) {
+          return null;
+      }
+      var safeRow = Math.floor(rowIndex);
+      var safeCount = Math.floor(rowCount);
+      if (safeRow < 0 || safeRow >= safeCount) {
+          return null;
+      }
+      var safeLow = typeof baseLowMidi === 'number' && isFinite(baseLowMidi)
+          ? Math.round(baseLowMidi)
+          : DEFAULT_MELODY_ROLL_LOW_MIDI;
+      return clampMidiPitch(safeLow + (safeCount - 1 - safeRow));
+  }
+  /**
+   * Inverse projection mapping an untransposed base-C MIDI pitch back into a Melody Roll row index.
+   * Returns `null` when the pitch lies outside `[baseLowMidi, baseLowMidi + rowCount)`.
+   */
+  function melodyPitchToRollRow(midi, baseLowMidi, rowCount) {
+      if (baseLowMidi === void 0) { baseLowMidi = DEFAULT_MELODY_ROLL_LOW_MIDI; }
+      if (rowCount === void 0) { rowCount = DEFAULT_MELODY_ROLL_ROWS; }
+      if (typeof midi !== 'number' ||
+          !isFinite(midi) ||
+          typeof rowCount !== 'number' ||
+          !isFinite(rowCount) ||
+          rowCount <= 0) {
+          return null;
+      }
+      var safeCount = Math.floor(rowCount);
+      var safeLow = typeof baseLowMidi === 'number' && isFinite(baseLowMidi)
+          ? Math.round(baseLowMidi)
+          : DEFAULT_MELODY_ROLL_LOW_MIDI;
+      var roundedMidi = Math.round(midi);
+      var offset = roundedMidi - safeLow;
+      if (offset < 0 || offset >= safeCount) {
+          return null;
+      }
+      return safeCount - 1 - offset;
+  }
+  function buildMelodyPaneGeometry(paneRect, safeWidth, totalBeats, gridResolution, baseLowMidi, rowCount) {
+      var toolbarH = paneRect.height >= 96 ? 24 : 20;
+      var chordHeaderH = paneRect.height >= 96 ? 18 : 14;
+      var gutterW = safeWidth >= 560 ? 44 : 36;
+      var padRight = 6;
+      var toolbarRect = {
+          x: paneRect.x + 4,
+          y: paneRect.y + 2,
+          width: Math.max(1, paneRect.width - 8),
+          height: toolbarH,
+      };
+      var gridX = paneRect.x + gutterW;
+      var gridY = toolbarRect.y + toolbarRect.height + 2 + chordHeaderH;
+      var gridWidth = Math.max(1, paneRect.width - gutterW - padRight);
+      var gridHeight = Math.max(1, paneRect.y + paneRect.height - 4 - gridY);
+      var safeTotalBeats = typeof totalBeats === 'number' && isFinite(totalBeats) && totalBeats > 0 ? totalBeats : 8;
+      var safeGrid = gridResolution === 0.25 || gridResolution === 0.5 || gridResolution === 1
+          ? gridResolution
+          : 0.5;
+      var safeLow = typeof baseLowMidi === 'number' && isFinite(baseLowMidi)
+          ? Math.round(baseLowMidi)
+          : DEFAULT_MELODY_ROLL_LOW_MIDI;
+      var safeRows = typeof rowCount === 'number' && isFinite(rowCount) && rowCount > 0
+          ? Math.floor(rowCount)
+          : DEFAULT_MELODY_ROLL_ROWS;
+      return {
+          toolbarRect: toolbarRect,
+          grid: {
+              gridX: gridX,
+              gridY: gridY,
+              gridWidth: gridWidth,
+              gridHeight: gridHeight,
+              totalBeats: safeTotalBeats,
+              gridResolution: safeGrid,
+              baseLowMidi: safeLow,
+              rowCount: safeRows,
+          },
+      };
+  }
+  /**
+   * Computes responsive, pairwise non-overlapping layout rectangles for header, lattice plot,
+   * optional Melody Roll pane, and bottom progression strip across `lattice | split | melody` views.
+   */
+  function computeM4lPaneLayout(lattice, width, height, viewMode, totalBeats, gridResolution, baseLowMidi, rowCount, layout) {
+      if (viewMode === void 0) { viewMode = 'lattice'; }
+      if (totalBeats === void 0) { totalBeats = 8; }
+      if (gridResolution === void 0) { gridResolution = 0.5; }
+      if (baseLowMidi === void 0) { baseLowMidi = DEFAULT_MELODY_ROLL_LOW_MIDI; }
+      if (rowCount === void 0) { rowCount = DEFAULT_MELODY_ROLL_ROWS; }
+      if (layout === void 0) { layout = {}; }
+      var safeSize = sanitizeCanvasSize(width, height);
+      var safeWidth = safeSize.width;
+      var safeHeight = safeSize.height;
+      var headerHeight = sanitizeNonNegative(layout.headerHeight !== undefined ? layout.headerHeight : DEFAULT_M4L_LAYOUT.headerHeight, DEFAULT_M4L_LAYOUT.headerHeight);
+      var stripHeight = sanitizeNonNegative(layout.stripHeight !== undefined ? layout.stripHeight : DEFAULT_M4L_LAYOUT.stripHeight, DEFAULT_M4L_LAYOUT.stripHeight);
+      var padding = sanitizeNonNegative(layout.padding !== undefined ? layout.padding : DEFAULT_M4L_LAYOUT.padding, DEFAULT_M4L_LAYOUT.padding);
+      var headerRect = { x: 0, y: 0, width: safeWidth, height: headerHeight };
+      var stripRect = {
+          x: 0,
+          y: Math.max(headerHeight, safeHeight - stripHeight),
+          width: safeWidth,
+          height: stripHeight,
+      };
+      var middleY = headerHeight;
+      var middleH = Math.max(2, stripRect.y - middleY);
+      if (viewMode === 'melody') {
+          var melodyPaneRect = {
+              x: 4,
+              y: middleY + 2,
+              width: Math.max(1, safeWidth - 8),
+              height: Math.max(1, middleH - 4),
+          };
+          var melGeom = buildMelodyPaneGeometry(melodyPaneRect, safeWidth, totalBeats, gridResolution, baseLowMidi, rowCount);
+          return {
+              width: safeWidth,
+              height: safeHeight,
+              viewMode: viewMode,
+              headerRect: headerRect,
+              latticeRect: null,
+              melodyPaneRect: melodyPaneRect,
+              melodyToolbarRect: melGeom.toolbarRect,
+              melodyGrid: melGeom.grid,
+              stripRect: stripRect,
+              latticeTransform: null,
+          };
+      }
+      if (viewMode === 'split') {
+          var gap = 6;
+          var usableH = Math.max(2, middleH - gap);
+          var latticeH = Math.max(1, Math.floor(usableH * 0.52));
+          var melodyH = Math.max(1, usableH - latticeH);
+          var latticeRect_1 = { x: 0, y: middleY, width: safeWidth, height: latticeH };
+          var splitStripHeight = safeHeight - headerHeight - latticeH;
+          var splitPadding = Math.min(padding, Math.max(4, Math.floor(latticeH * 0.08)));
+          var latticeTransform_1 = computeViewportTransform(lattice, safeWidth, safeHeight, {
+              headerHeight: headerHeight,
+              stripHeight: splitStripHeight,
+              padding: splitPadding,
+          });
+          var melodyPaneRect = {
+              x: 4,
+              y: middleY + latticeH + gap,
+              width: Math.max(1, safeWidth - 8),
+              height: melodyH,
+          };
+          var melGeom = buildMelodyPaneGeometry(melodyPaneRect, safeWidth, totalBeats, gridResolution, baseLowMidi, rowCount);
+          return {
+              width: safeWidth,
+              height: safeHeight,
+              viewMode: viewMode,
+              headerRect: headerRect,
+              latticeRect: latticeRect_1,
+              melodyPaneRect: melodyPaneRect,
+              melodyToolbarRect: melGeom.toolbarRect,
+              melodyGrid: melGeom.grid,
+              stripRect: stripRect,
+              latticeTransform: latticeTransform_1,
+          };
+      }
+      var latticeRect = { x: 0, y: middleY, width: safeWidth, height: middleH };
+      var latticeTransform = computeViewportTransform(lattice, safeWidth, safeHeight, {
+          headerHeight: headerHeight,
+          stripHeight: stripHeight,
+          padding: padding,
+      });
+      return {
+          width: safeWidth,
+          height: safeHeight,
+          viewMode: 'lattice',
+          headerRect: headerRect,
+          latticeRect: latticeRect,
+          melodyPaneRect: null,
+          melodyToolbarRect: null,
+          melodyGrid: null,
+          stripRect: stripRect,
+          latticeTransform: latticeTransform,
+      };
+  }
+  /**
+   * Hit-tests canvas pixel `(screenX, screenY)` inside `grid`, snapping horizontally to the
+   * active `gridResolution` in integer `tick16` space and vertically to a base-C MIDI pitch.
+   */
+  function hitTestMelodyCell(screenX, screenY, grid) {
+      if (!grid ||
+          typeof screenX !== 'number' ||
+          typeof screenY !== 'number' ||
+          !isFinite(screenX) ||
+          !isFinite(screenY) ||
+          grid.gridWidth <= 0 ||
+          grid.gridHeight <= 0 ||
+          grid.totalBeats <= 0 ||
+          grid.rowCount <= 0) {
+          return null;
+      }
+      if (screenX < grid.gridX ||
+          screenX >= grid.gridX + grid.gridWidth ||
+          screenY < grid.gridY ||
+          screenY >= grid.gridY + grid.gridHeight) {
+          return null;
+      }
+      var totalTicks = beatToTick16(grid.totalBeats);
+      if (totalTicks <= 0) {
+          return null;
+      }
+      var stepTicks = Math.max(1, beatToTick16(grid.gridResolution));
+      var rx = (screenX - grid.gridX) / grid.gridWidth;
+      var rawTick = rx * totalTicks;
+      var colIndex = Math.floor(rawTick / stepTicks + 1e-9);
+      var tick16 = Math.min(totalTicks - 1, Math.max(0, colIndex * stepTicks));
+      var ry = (screenY - grid.gridY) / grid.gridHeight;
+      var rowIndex = Math.min(grid.rowCount - 1, Math.max(0, Math.floor(ry * grid.rowCount + 1e-9)));
+      var midi = melodyRollRowPitch(rowIndex, grid.baseLowMidi, grid.rowCount);
+      if (midi === null) {
+          return null;
+      }
+      return {
+          tick16: tick16,
+          startBeat: tick16ToBeat(tick16),
+          rowIndex: rowIndex,
+          midi: midi,
+      };
+  }
+  /** Projects a melody note `(startBeat, durationBeats, midi)` into canvas pixel bounds inside `grid`. */
+  function melodyNoteToRect(startBeat, durationBeats, midi, grid) {
+      if (!grid ||
+          grid.gridWidth <= 0 ||
+          grid.gridHeight <= 0 ||
+          grid.totalBeats <= 0 ||
+          grid.rowCount <= 0) {
+          return null;
+      }
+      var totalTicks = beatToTick16(grid.totalBeats);
+      if (totalTicks <= 0) {
+          return null;
+      }
+      var rowIndex = melodyPitchToRollRow(midi, grid.baseLowMidi, grid.rowCount);
+      if (rowIndex === null) {
+          return null;
+      }
+      var startTick = beatToTick16(startBeat);
+      var durTick = beatToTick16(durationBeats);
+      if (durTick <= 0 || startTick < 0 || startTick >= totalTicks) {
+          return null;
+      }
+      var clampedEndTick = Math.min(totalTicks, startTick + durTick);
+      if (clampedEndTick <= startTick) {
+          return null;
+      }
+      var x = grid.gridX + (startTick / totalTicks) * grid.gridWidth;
+      var width = ((clampedEndTick - startTick) / totalTicks) * grid.gridWidth;
+      var rowH = grid.gridHeight / grid.rowCount;
+      var y = grid.gridY + rowIndex * rowH;
+      return {
+          x: x,
+          y: y,
+          width: width,
+          height: rowH,
+      };
+  }
+
+  var TICK_FLOAT_EPSILON = 1e-9;
+  function hasOwn(obj, key) {
+      return Object.prototype.hasOwnProperty.call(obj, key);
+  }
+  function makeUniqueId(usedIds, basePrefix) {
+      if (basePrefix.length > 0 && !hasOwn(usedIds, basePrefix)) {
+          usedIds[basePrefix] = true;
+          return basePrefix;
+      }
+      var safeBase = basePrefix.length > 0 ? basePrefix : 'mel';
+      var suffix = 1;
+      while (true) {
+          var candidate = safeBase + '-' + suffix;
+          if (!hasOwn(usedIds, candidate)) {
+              usedIds[candidate] = true;
+              return candidate;
+          }
+          suffix += 1;
+      }
+  }
+  function makeMelodyNoteRecord(id, startTick, durTick, midi, hasVelocity, velocity) {
+      var note = {
+          id: id,
+          startBeat: tick16ToBeat(startTick),
+          durationBeats: tick16ToBeat(durTick),
+          midi: midi,
+      };
+      if (hasVelocity) {
+          note.velocity = velocity;
+      }
+      return note;
+  }
+  function cloneRawNote(note) {
+      var cloned = {
+          id: note.id,
+          startBeat: note.startBeat,
+          durationBeats: note.durationBeats,
+          midi: note.midi,
+      };
+      if (typeof note.velocity === 'number' && isFinite(note.velocity)) {
+          cloned.velocity = note.velocity;
+      }
+      return cloned;
+  }
+  function buildStepTickSpans(steps) {
+      var spans = [];
+      var cursorTick = 0;
+      for (var i = 0; i < steps.length; i++) {
+          var rawBeats = steps[i].beats;
+          var safeBeats = typeof rawBeats === 'number' && isFinite(rawBeats) && rawBeats > 0 ? rawBeats : 0;
+          var durTicks = safeBeats > 0 ? beatToTick16(safeBeats) : 0;
+          var startTick = cursorTick;
+          var endTick = startTick + durTicks;
+          spans.push({
+              stepIndex: i,
+              startTick: startTick,
+              endTick: endTick,
+              durTicks: durTicks,
+          });
+          cursorTick = endTick;
+      }
+      return { spans: spans, totalTicks: cursorTick };
+  }
+  /**
+   * Aligns melody notes onto the 0.25-beat (`tick16`) grid, drops out-of-window notes,
+   * trims cross-boundary durations to `totalBeats`, clamps MIDI `0..127` & optional
+   * velocity `1..127`, removes overlapping same-pitch duplicates, and sorts deterministically.
+   */
+  function sanitizeMelodyNotes(melody, totalBeats) {
+      if (!Array.isArray(melody) ||
+          melody.length === 0 ||
+          typeof totalBeats !== 'number' ||
+          !isFinite(totalBeats) ||
+          totalBeats <= 0) {
+          return [];
+      }
+      var totalTicks = beatToTick16(totalBeats);
+      if (totalTicks <= 0) {
+          return [];
+      }
+      var candidates = [];
+      for (var i = 0; i < melody.length; i++) {
+          var note = melody[i];
+          if (!note || typeof note !== 'object') {
+              continue;
+          }
+          if (typeof note.startBeat !== 'number' ||
+              !isFinite(note.startBeat) ||
+              note.startBeat < -TICK_FLOAT_EPSILON) {
+              continue;
+          }
+          if (typeof note.durationBeats !== 'number' ||
+              !isFinite(note.durationBeats) ||
+              note.durationBeats <= TICK_FLOAT_EPSILON) {
+              continue;
+          }
+          if (typeof note.midi !== 'number' || !isFinite(note.midi)) {
+              continue;
+          }
+          var clampedStart = note.startBeat < 0 ? 0 : note.startBeat;
+          var startTick = beatToTick16(clampedStart);
+          if (startTick < 0 || startTick >= totalTicks) {
+              continue;
+          }
+          var rawDurTick = beatToTick16(note.durationBeats);
+          var minDurTick = rawDurTick >= 1 ? rawDurTick : 1;
+          var remainingTicks = totalTicks - startTick;
+          var durTick = minDurTick < remainingTicks ? minDurTick : remainingTicks;
+          if (durTick <= 0) {
+              continue;
+          }
+          var midi = clampMidiPitch(note.midi);
+          var hasVelocity = typeof note.velocity === 'number' && isFinite(note.velocity);
+          var velocity = hasVelocity ? clampMidiVelocity(note.velocity) : 96;
+          var rawId = typeof note.id === 'string' && note.id.length > 0 ? note.id : '';
+          candidates.push({
+              rawIndex: i,
+              rawId: rawId,
+              startTick: startTick,
+              durTick: durTick,
+              midi: midi,
+              hasVelocity: hasVelocity,
+              velocity: velocity,
+          });
+      }
+      candidates.sort(function compareCandidates(a, b) {
+          if (a.startTick !== b.startTick)
+              return a.startTick - b.startTick;
+          if (a.midi !== b.midi)
+              return a.midi - b.midi;
+          if (a.durTick !== b.durTick)
+              return b.durTick - a.durTick;
+          if (a.rawId !== b.rawId)
+              return a.rawId < b.rawId ? -1 : 1;
+          return a.rawIndex - b.rawIndex;
+      });
+      var lastEndTickByMidi = {};
+      var usedIds = {};
+      var result = [];
+      for (var i = 0; i < candidates.length; i++) {
+          var cand = candidates[i];
+          var prevEnd = hasOwn(lastEndTickByMidi, cand.midi) ? lastEndTickByMidi[cand.midi] : -1;
+          if (cand.startTick < prevEnd) {
+              continue;
+          }
+          lastEndTickByMidi[cand.midi] = cand.startTick + cand.durTick;
+          var basePrefix = cand.rawId.length > 0 ? cand.rawId : 'mel-' + cand.startTick + '-' + cand.midi;
+          var id = makeUniqueId(usedIds, basePrefix);
+          result.push(makeMelodyNoteRecord(id, cand.startTick, cand.durTick, cand.midi, cand.hasVelocity, cand.velocity));
+      }
+      return result;
+  }
+  /**
+   * Inserts a note at `(startBeat, midi)`, toggles off if an exact `(startBeat, midi)`
+   * note already exists, replaces overlapping same-pitch notes, and clamps duration to
+   * `<= totalBeats - startBeat`.
+   */
+  function toggleOrAddMelodyNote(melody, startBeat, midi, durationBeats, totalBeats, velocity) {
+      if (typeof totalBeats !== 'number' || !isFinite(totalBeats) || totalBeats <= 0) {
+          return [];
+      }
+      var totalTicks = beatToTick16(totalBeats);
+      if (totalTicks <= 0) {
+          return [];
+      }
+      var existing = sanitizeMelodyNotes(melody, totalBeats);
+      if (typeof startBeat !== 'number' ||
+          !isFinite(startBeat) ||
+          startBeat < -TICK_FLOAT_EPSILON ||
+          typeof midi !== 'number' ||
+          !isFinite(midi)) {
+          return existing;
+      }
+      var startTick = beatToTick16(startBeat < 0 ? 0 : startBeat);
+      if (startTick < 0 || startTick >= totalTicks) {
+          return existing;
+      }
+      var safeMidi = clampMidiPitch(midi);
+      var exactMatchIndex = -1;
+      for (var i = 0; i < existing.length; i++) {
+          var n = existing[i];
+          if (n.midi === safeMidi && beatToTick16(n.startBeat) === startTick) {
+              exactMatchIndex = i;
+              break;
+          }
+      }
+      if (exactMatchIndex >= 0) {
+          var toggledOff = [];
+          for (var i = 0; i < existing.length; i++) {
+              if (i !== exactMatchIndex) {
+                  toggledOff.push(cloneRawNote(existing[i]));
+              }
+          }
+          return toggledOff;
+      }
+      var safeDurInput = typeof durationBeats === 'number' && isFinite(durationBeats) && durationBeats > TICK_FLOAT_EPSILON
+          ? durationBeats
+          : 0.5;
+      var rawDurTick = beatToTick16(safeDurInput);
+      var minDurTick = rawDurTick >= 1 ? rawDurTick : 1;
+      var remainingTicks = totalTicks - startTick;
+      var durTick = minDurTick < remainingTicks ? minDurTick : remainingTicks;
+      var endTick = startTick + durTick;
+      var kept = [];
+      var usedIds = {};
+      for (var i = 0; i < existing.length; i++) {
+          var n = existing[i];
+          var nStart = beatToTick16(n.startBeat);
+          var nEnd = nStart + beatToTick16(n.durationBeats);
+          var overlapsSamePitch = n.midi === safeMidi && nStart < endTick && nEnd > startTick;
+          if (!overlapsSamePitch) {
+              usedIds[n.id] = true;
+              kept.push(cloneRawNote(n));
+          }
+      }
+      var newId = makeUniqueId(usedIds, 'mel-' + startTick + '-' + safeMidi);
+      var hasVelocity = "undefined" === 'number';
+      var safeVel = 96;
+      kept.push(makeMelodyNoteRecord(newId, startTick, durTick, safeMidi, hasVelocity, safeVel));
+      return sanitizeMelodyNotes(kept, totalBeats);
+  }
+  /**
+   * Updates a note's duration (`>= 0.25`, `<= totalBeats - startBeat`) while removing
+   * any overlapping same-pitch notes caused by extension.
+   */
+  function setMelodyNoteDuration(melody, noteId, durationBeats, totalBeats) {
+      if (typeof totalBeats !== 'number' || !isFinite(totalBeats) || totalBeats <= 0) {
+          return [];
+      }
+      var totalTicks = beatToTick16(totalBeats);
+      if (totalTicks <= 0) {
+          return [];
+      }
+      var existing = sanitizeMelodyNotes(melody, totalBeats);
+      var targetIndex = -1;
+      for (var i = 0; i < existing.length; i++) {
+          if (existing[i].id === noteId) {
+              targetIndex = i;
+              break;
+          }
+      }
+      if (targetIndex < 0 || typeof durationBeats !== 'number' || !isFinite(durationBeats)) {
+          return existing;
+      }
+      var target = existing[targetIndex];
+      var startTick = beatToTick16(target.startBeat);
+      var remainingTicks = totalTicks - startTick;
+      var rawDurTick = beatToTick16(durationBeats);
+      var minDurTick = rawDurTick >= 1 ? rawDurTick : 1;
+      var nextDurTick = minDurTick < remainingTicks ? minDurTick : remainingTicks;
+      var nextEndTick = startTick + nextDurTick;
+      var updated = [];
+      for (var i = 0; i < existing.length; i++) {
+          var n = existing[i];
+          if (i === targetIndex) {
+              var hasVelocity = typeof n.velocity === 'number' && isFinite(n.velocity);
+              updated.push(makeMelodyNoteRecord(n.id, startTick, nextDurTick, n.midi, hasVelocity, hasVelocity ? clampMidiVelocity(n.velocity) : 96));
+              continue;
+          }
+          var otherStart = beatToTick16(n.startBeat);
+          var otherEnd = otherStart + beatToTick16(n.durationBeats);
+          var overlapsTarget = n.midi === target.midi && otherStart < nextEndTick && otherEnd > startTick;
+          if (!overlapsTarget) {
+              updated.push(cloneRawNote(n));
+          }
+      }
+      return sanitizeMelodyNotes(updated, totalBeats);
+  }
+  /** Deletes a melody note by ID without mutating the input array. */
+  function removeMelodyNote(melody, noteId, totalBeats) {
+      if (!Array.isArray(melody)) {
+          return [];
+      }
+      var filtered = [];
+      for (var i = 0; i < melody.length; i++) {
+          var n = melody[i];
+          if (n && n.id !== noteId) {
+              filtered.push(cloneRawNote(n));
+          }
+      }
+      if (typeof totalBeats === 'number' && isFinite(totalBeats)) {
+          return sanitizeMelodyNotes(filtered, totalBeats);
+      }
+      filtered.sort(function compareNotes(a, b) {
+          var startDiff = beatToTick16(a.startBeat) - beatToTick16(b.startBeat);
+          if (startDiff !== 0)
+              return startDiff;
+          return a.midi - b.midi;
+      });
+      return filtered;
+  }
+  /**
+   * Resolves the active harmonic context at `beat` (using non-looping `tick16` bounds),
+   * returning both transposed chord metadata and base-C pitch classes for Piano-Roll alignment.
+   */
+  function getChordContextAtBeat(steps, beat, transpose) {
+      if (transpose === void 0) { transpose = 0; }
+      if (!Array.isArray(steps) || steps.length === 0) {
+          return null;
+      }
+      var pos = resolveStepAtBeat(steps, beat, false);
+      if (!pos) {
+          return null;
+      }
+      var built = buildStepTickSpans(steps);
+      var span = built.spans[pos.stepIndex];
+      if (!span) {
+          return null;
+      }
+      var step = steps[pos.stepIndex];
+      var safeTranspose = normalizeTranspose(transpose);
+      var chord = describeTargets(step.targets, safeTranspose);
+      var baseChord = describeTargets(step.targets, 0);
+      return {
+          stepIndex: pos.stepIndex,
+          step: step,
+          startBeat: tick16ToBeat(span.startTick),
+          endBeat: tick16ToBeat(span.endTick),
+          chord: chord,
+          baseChord: baseChord,
+          pitchClasses: chord.pitchClasses.slice(),
+          basePitchClasses: baseChord.pitchClasses.slice(),
+          rootPc: chord.root,
+          baseRootPc: baseChord.root,
+      };
+  }
+  /**
+   * Synchronizes melody notes when `stepsBefore[stepIndex]` is resized to `newBeats`:
+   * shifts downstream notes by `deltaBeats`, clamps notes inside the resized step when shrunk,
+   * and preserves notes tied across `oldEnd` cleanly.
+   */
+  function adjustMelodyForStepResize(melody, stepsBefore, stepIndex, newBeats) {
+      if (!Array.isArray(stepsBefore) || stepsBefore.length === 0) {
+          return [];
+      }
+      var built = buildStepTickSpans(stepsBefore);
+      var totalBeforeBeat = tick16ToBeat(built.totalTicks);
+      if (stepIndex < 0 || stepIndex >= built.spans.length) {
+          return sanitizeMelodyNotes(melody, totalBeforeBeat);
+      }
+      var span = built.spans[stepIndex];
+      var sanitized = sanitizeMelodyNotes(melody, totalBeforeBeat);
+      var newDurTicks = beatToTick16(sanitizeStepBeats(newBeats));
+      var deltaTicks = newDurTicks - span.durTicks;
+      var newEndTick = span.startTick + newDurTicks;
+      var totalAfterTicks = built.totalTicks + deltaTicks;
+      if (totalAfterTicks <= 0) {
+          return [];
+      }
+      if (deltaTicks === 0) {
+          return sanitizeMelodyNotes(sanitized, tick16ToBeat(totalAfterTicks));
+      }
+      var adjusted = [];
+      for (var i = 0; i < sanitized.length; i++) {
+          var n = sanitized[i];
+          var nStart = beatToTick16(n.startBeat);
+          var nDur = beatToTick16(n.durationBeats);
+          var nEnd = nStart + nDur;
+          var hasVel = typeof n.velocity === 'number' && isFinite(n.velocity);
+          var vel = hasVel ? clampMidiVelocity(n.velocity) : 96;
+          if (nStart >= span.endTick) {
+              adjusted.push(makeMelodyNoteRecord(n.id, nStart + deltaTicks, nDur, n.midi, hasVel, vel));
+              continue;
+          }
+          if (nStart >= span.startTick) {
+              if (nStart >= newEndTick) {
+                  continue;
+              }
+              var nextEnd_1 = nEnd;
+              if (nEnd > span.endTick) {
+                  // Tied across oldEnd: shift end by deltaTicks so boundary overhang stays preserved.
+                  nextEnd_1 = nEnd + deltaTicks;
+              }
+              else if (deltaTicks < 0 && nEnd > newEndTick) {
+                  nextEnd_1 = newEndTick;
+              }
+              var nextDur_1 = nextEnd_1 - nStart >= 1 ? nextEnd_1 - nStart : 1;
+              adjusted.push(makeMelodyNoteRecord(n.id, nStart, nextDur_1, n.midi, hasVel, vel));
+              continue;
+          }
+          // Started before resized step
+          var nextEnd = nEnd;
+          if (nEnd > span.endTick) {
+              nextEnd = nEnd + deltaTicks;
+          }
+          else if (nEnd > span.startTick && deltaTicks < 0 && nEnd > newEndTick) {
+              nextEnd = newEndTick;
+          }
+          var nextDur = nextEnd - nStart >= 1 ? nextEnd - nStart : 1;
+          adjusted.push(makeMelodyNoteRecord(n.id, nStart, nextDur, n.midi, hasVel, vel));
+      }
+      return sanitizeMelodyNotes(adjusted, tick16ToBeat(totalAfterTicks));
+  }
+  /**
+   * Removes melody notes starting inside `stepsBefore[removedIndex]`, shifts later notes
+   * left, and trims surviving notes at the new `totalBeats`.
+   */
+  function adjustMelodyForStepRemove(melody, stepsBefore, removedIndex) {
+      if (!Array.isArray(stepsBefore) || stepsBefore.length === 0) {
+          return [];
+      }
+      var built = buildStepTickSpans(stepsBefore);
+      if (removedIndex < 0 || removedIndex >= built.spans.length) {
+          return sanitizeMelodyNotes(melody, tick16ToBeat(built.totalTicks));
+      }
+      var span = built.spans[removedIndex];
+      var totalAfterTicks = built.totalTicks - span.durTicks;
+      if (totalAfterTicks <= 0) {
+          return [];
+      }
+      var sanitized = sanitizeMelodyNotes(melody, tick16ToBeat(built.totalTicks));
+      var adjusted = [];
+      for (var i = 0; i < sanitized.length; i++) {
+          var n = sanitized[i];
+          var nStart = beatToTick16(n.startBeat);
+          var nDur = beatToTick16(n.durationBeats);
+          var nEnd = nStart + nDur;
+          var hasVel = typeof n.velocity === 'number' && isFinite(n.velocity);
+          var vel = hasVel ? clampMidiVelocity(n.velocity) : 96;
+          if (nStart >= span.startTick && nStart < span.endTick) {
+              continue;
+          }
+          if (nStart >= span.endTick) {
+              adjusted.push(makeMelodyNoteRecord(n.id, nStart - span.durTicks, nDur, n.midi, hasVel, vel));
+              continue;
+          }
+          var nextEnd = nEnd;
+          if (nEnd > span.endTick) {
+              nextEnd = nEnd - span.durTicks;
+          }
+          else if (nEnd > span.startTick) {
+              nextEnd = span.startTick;
+          }
+          var nextDur = nextEnd - nStart >= 1 ? nextEnd - nStart : 1;
+          adjusted.push(makeMelodyNoteRecord(n.id, nStart, nextDur, n.midi, hasVel, vel));
+      }
+      return sanitizeMelodyNotes(adjusted, tick16ToBeat(totalAfterTicks));
+  }
+  /**
+   * Copies melody notes starting inside `stepsBefore[sourceIndex]` with new unique IDs
+   * into the inserted duplicate slot (`sourceIndex + 1`) and shifts later notes right.
+   */
+  function adjustMelodyForStepDuplicate(melody, stepsBefore, sourceIndex) {
+      if (!Array.isArray(stepsBefore) || stepsBefore.length === 0) {
+          return [];
+      }
+      var built = buildStepTickSpans(stepsBefore);
+      if (sourceIndex < 0 || sourceIndex >= built.spans.length) {
+          return sanitizeMelodyNotes(melody, tick16ToBeat(built.totalTicks));
+      }
+      var span = built.spans[sourceIndex];
+      var totalAfterTicks = built.totalTicks + span.durTicks;
+      var sanitized = sanitizeMelodyNotes(melody, tick16ToBeat(built.totalTicks));
+      var usedIds = {};
+      for (var i = 0; i < sanitized.length; i++) {
+          usedIds[sanitized[i].id] = true;
+      }
+      var adjusted = [];
+      for (var i = 0; i < sanitized.length; i++) {
+          var n = sanitized[i];
+          var nStart = beatToTick16(n.startBeat);
+          var nDur = beatToTick16(n.durationBeats);
+          var nEnd = nStart + nDur;
+          var hasVel = typeof n.velocity === 'number' && isFinite(n.velocity);
+          var vel = hasVel ? clampMidiVelocity(n.velocity) : 96;
+          if (nStart >= span.endTick) {
+              adjusted.push(makeMelodyNoteRecord(n.id, nStart + span.durTicks, nDur, n.midi, hasVel, vel));
+              continue;
+          }
+          if (nStart >= span.startTick) {
+              var clampedInSlotEnd = nEnd <= span.endTick ? nEnd : span.endTick;
+              var inSlotDur = clampedInSlotEnd - nStart >= 1 ? clampedInSlotEnd - nStart : 1;
+              adjusted.push(makeMelodyNoteRecord(n.id, nStart, inSlotDur, n.midi, hasVel, vel));
+              var dupId = makeUniqueId(usedIds, n.id + '-dup');
+              adjusted.push(makeMelodyNoteRecord(dupId, nStart + span.durTicks, inSlotDur, n.midi, hasVel, vel));
+              continue;
+          }
+          var nextEnd = nEnd > span.endTick ? nEnd + span.durTicks : nEnd;
+          adjusted.push(makeMelodyNoteRecord(n.id, nStart, nextEnd - nStart, n.midi, hasVel, vel));
+      }
+      return sanitizeMelodyNotes(adjusted, tick16ToBeat(totalAfterTicks));
+  }
+  /**
+   * Swaps note blocks cleanly when moving `stepsBefore[fromIndex]` by `direction` (`-1 | 1`),
+   * correctly re-indexing steps of unequal durations so every note travels with its chord.
+   */
+  function adjustMelodyForStepMove(melody, stepsBefore, fromIndex, direction) {
+      if (!Array.isArray(stepsBefore) || stepsBefore.length === 0) {
+          return [];
+      }
+      var totalBeats = getTotalBeats(stepsBefore);
+      var sanitized = sanitizeMelodyNotes(melody, totalBeats);
+      if (direction !== -1 && direction !== 1) {
+          return sanitized;
+      }
+      var toIndex = fromIndex + direction;
+      var built = buildStepTickSpans(stepsBefore);
+      if (fromIndex < 0 ||
+          fromIndex >= built.spans.length ||
+          toIndex < 0 ||
+          toIndex >= built.spans.length) {
+          return sanitized;
+      }
+      var leftIndex = fromIndex < toIndex ? fromIndex : toIndex;
+      var rightIndex = leftIndex + 1;
+      var leftSpan = built.spans[leftIndex];
+      var rightSpan = built.spans[rightIndex];
+      var blockStart = leftSpan.startTick;
+      var splitOld = leftSpan.endTick;
+      var blockEnd = rightSpan.endTick;
+      var splitNew = blockStart + rightSpan.durTicks;
+      var adjusted = [];
+      for (var i = 0; i < sanitized.length; i++) {
+          var n = sanitized[i];
+          var nStart = beatToTick16(n.startBeat);
+          var nDur = beatToTick16(n.durationBeats);
+          var nEnd = nStart + nDur;
+          var hasVel = typeof n.velocity === 'number' && isFinite(n.velocity);
+          var vel = hasVel ? clampMidiVelocity(n.velocity) : 96;
+          if (nStart >= blockStart && nStart < splitOld) {
+              var nextStart = nStart + rightSpan.durTicks;
+              var movedEnd = nEnd + rightSpan.durTicks;
+              var clampedEnd = movedEnd <= blockEnd ? movedEnd : blockEnd;
+              var nextDur = clampedEnd - nextStart >= 1 ? clampedEnd - nextStart : 1;
+              adjusted.push(makeMelodyNoteRecord(n.id, nextStart, nextDur, n.midi, hasVel, vel));
+              continue;
+          }
+          if (nStart >= splitOld && nStart < blockEnd) {
+              var nextStart = nStart - leftSpan.durTicks;
+              var movedEnd = nEnd - leftSpan.durTicks;
+              var clampedEnd = movedEnd <= splitNew ? movedEnd : splitNew;
+              var nextDur = clampedEnd - nextStart >= 1 ? clampedEnd - nextStart : 1;
+              adjusted.push(makeMelodyNoteRecord(n.id, nextStart, nextDur, n.midi, hasVel, vel));
+              continue;
+          }
+          adjusted.push(makeMelodyNoteRecord(n.id, nStart, nDur, n.midi, hasVel, vel));
+      }
+      return sanitizeMelodyNotes(adjusted, tick16ToBeat(built.totalTicks));
   }
 
   var MAX_M4L_STATE_LENGTH = 30000;
@@ -1224,7 +2187,7 @@ var __TonnetzUiBundle = (function (exports) {
   function isPlainRecord(value) {
       return typeof value === 'object' && value !== null && !Array.isArray(value);
   }
-  function isValidBeatCount(value) {
+  function isValidV1BeatCount(value) {
       return value === 1 || value === 2 || value === 4;
   }
   function isValidOctave(value) {
@@ -1235,6 +2198,12 @@ var __TonnetzUiBundle = (function (exports) {
   }
   function isValidVelocity(value) {
       return isFiniteInteger(value) && value >= 1 && value <= 127;
+  }
+  function isValidTranspose(value) {
+      return isFiniteInteger(value) && value >= 0 && value <= 11;
+  }
+  function isValidClipTarget$1(value) {
+      return value === 'all' || value === 'chords' || value === 'melody';
   }
   /** Pure-JS UTF-8 encoder (safe for SpiderMonkey ES5 without TextEncoder). */
   function encodeUtf8(text) {
@@ -1403,71 +2372,21 @@ var __TonnetzUiBundle = (function (exports) {
       }
       return new Uint8Array(bytes);
   }
-  /** Encodes M4L device state into a pattr-safe Base64URL blob preserving step target order. */
-  function encodeM4lState(state, maxLength) {
-      if (maxLength === void 0) { maxLength = MAX_M4L_STATE_LENGTH; }
-      if (!state || state.version !== 1 || !state.progression) {
-          throw new Error('Unsupported M4L state version.');
-      }
-      if (typeof maxLength !== 'number' || !isFinite(maxLength) || maxLength < 1) {
-          throw new Error('Invalid maxLength limit.');
-      }
-      var progression = state.progression;
-      var safeId = typeof progression.id === 'string' && progression.id.trim().length > 0
-          ? progression.id.trim().slice(0, 80)
-          : 'm4l-progression';
-      var safeName = typeof progression.name === 'string' && progression.name.trim().length > 0
-          ? progression.name.trim().slice(0, 80)
-          : 'Untitled Progression';
-      var safeBpm = isValidBpm(progression.bpm)
-          ? Math.round(progression.bpm)
-          : typeof progression.bpm === 'number' && isFinite(progression.bpm)
-              ? Math.max(40, Math.min(200, Math.round(progression.bpm)))
-              : 100;
-      var safeOctave = isValidOctave(progression.octave) ? progression.octave : 0;
-      var compactSteps = [];
-      for (var i = 0; i < progression.steps.length; i++) {
-          var step = progression.steps[i];
-          var compactTargets = [];
-          for (var j = 0; j < step.targets.length; j++) {
-              var target = step.targets[j];
-              if (target.kind === 'node') {
-                  compactTargets.push(['n', target.u, target.v]);
-              }
-              else {
-                  compactTargets.push(['t', target.u, target.v, target.quality]);
-              }
+  /** Serializes SelectionTarget[] into order-preserving compact wire tuples. */
+  function encodeOrderedTargets(targets) {
+      var compactTargets = [];
+      for (var i = 0; i < targets.length; i++) {
+          var target = targets[i];
+          if (target.kind === 'node') {
+              compactTargets.push(['n', target.u, target.v]);
           }
-          compactSteps.push({
-              i: typeof step.id === 'string' && step.id.trim().length > 0 ? step.id : safeId + '-s' + i,
-              d: isValidBeatCount(step.beats) ? step.beats : 2,
-              t: compactTargets,
-          });
+          else {
+              compactTargets.push(['t', target.u, target.v, target.quality]);
+          }
       }
-      var payload = {
-          v: 1,
-          id: safeId,
-          n: safeName,
-          b: safeBpm,
-          o: safeOctave,
-          s: compactSteps,
-          vel: clampMidiVelocity(state.velocity),
-          lp: Boolean(state.loop),
-          ts: Boolean(state.transportSync),
-      };
-      if (typeof progression.isPreset === 'boolean') {
-          payload.p = progression.isPreset;
-      }
-      var encoded = toBase64UrlBytes(encodeUtf8(JSON.stringify(payload)));
-      if (encoded.length > maxLength) {
-          throw new Error('Encoded M4L state length (' +
-              encoded.length +
-              ') exceeds maxLength limit (' +
-              maxLength +
-              ').');
-      }
-      return encoded;
+      return compactTargets;
   }
+  /** Decodes a single compact wire target tuple against a lattice in canonical `(u, v)` coordinates. */
   function decodeOrderedTarget(rawTarget, lattice) {
       if (!Array.isArray(rawTarget)) {
           return null;
@@ -1496,7 +2415,153 @@ var __TonnetzUiBundle = (function (exports) {
       }
       return null;
   }
-  /** Decodes and validates a pattr-safe Base64URL M4L state blob without throwing. */
+  /** Encodes melody notes into compact `[startTick16, durTick16, midi, vel?]` wire tuples. */
+  function encodeCompactMelody(melody, totalBeats) {
+      var safeMelody = sanitizeMelodyNotes(melody ? melody : [], totalBeats);
+      var compact = [];
+      for (var i = 0; i < safeMelody.length; i++) {
+          var note = safeMelody[i];
+          var startTick = beatToTick16(note.startBeat);
+          var durTick = beatToTick16(note.durationBeats);
+          var midi = clampMidiPitch(note.midi);
+          if (typeof note.velocity === 'number' && isFinite(note.velocity)) {
+              compact.push([startTick, durTick, midi, clampMidiVelocity(note.velocity)]);
+          }
+          else {
+              compact.push([startTick, durTick, midi]);
+          }
+      }
+      return compact;
+  }
+  /** Strictly decodes and validates compact `[startTick16, durTick16, midi, vel?]` tuples without throwing. */
+  function decodeCompactMelody(rawMelody, totalBeats) {
+      if (rawMelody === undefined) {
+          return { melody: [], error: null };
+      }
+      if (!Array.isArray(rawMelody)) {
+          return { melody: null, error: 'Serialized melody must be an array.' };
+      }
+      var rawNotes = [];
+      for (var i = 0; i < rawMelody.length; i++) {
+          var item = rawMelody[i];
+          if (!Array.isArray(item) || (item.length !== 3 && item.length !== 4)) {
+              return { melody: null, error: 'Melody note tuple must have 3 or 4 elements.' };
+          }
+          var startTick = item[0];
+          var durTick = item[1];
+          var midi = item[2];
+          if (!isFiniteInteger(startTick) || startTick < 0) {
+              return { melody: null, error: 'Melody note start tick must be a non-negative integer.' };
+          }
+          if (!isFiniteInteger(durTick) || durTick < 1) {
+              return { melody: null, error: 'Melody note duration tick must be a positive integer.' };
+          }
+          if (!isFiniteInteger(midi) || midi < 0 || midi > 127) {
+              return { melody: null, error: 'Melody note pitch must be an integer in 0..127.' };
+          }
+          var note = {
+              id: '',
+              startBeat: tick16ToBeat(startTick),
+              durationBeats: tick16ToBeat(durTick),
+              midi: midi,
+          };
+          if (item.length === 4) {
+              var vel = item[3];
+              if (!isValidVelocity(vel)) {
+                  return { melody: null, error: 'Melody note velocity must be an integer in 1..127.' };
+              }
+              note.velocity = vel;
+          }
+          rawNotes.push(note);
+      }
+      return {
+          melody: sanitizeMelodyNotes(rawNotes, totalBeats),
+          error: null,
+      };
+  }
+  /** Encodes M4L device state into a pattr-safe v2 Base64URL blob preserving step target order and melody. */
+  function encodeM4lState(state, maxLength) {
+      if (maxLength === void 0) { maxLength = MAX_M4L_STATE_LENGTH; }
+      if (!state || (state.version !== 2) || !state.progression) {
+          throw new Error('Unsupported M4L state version.');
+      }
+      if (typeof maxLength !== 'number' || !isFinite(maxLength) || maxLength < 1) {
+          throw new Error('Invalid maxLength limit.');
+      }
+      var progression = state.progression;
+      var safeId = typeof progression.id === 'string' && progression.id.trim().length > 0
+          ? progression.id.trim().slice(0, 80)
+          : 'm4l-progression';
+      var safeName = typeof progression.name === 'string' && progression.name.trim().length > 0
+          ? progression.name.trim().slice(0, 80)
+          : 'Untitled Progression';
+      var safeBpm = isValidBpm(progression.bpm)
+          ? Math.round(progression.bpm)
+          : typeof progression.bpm === 'number' && isFinite(progression.bpm)
+              ? Math.max(40, Math.min(200, Math.round(progression.bpm)))
+              : 100;
+      var safeOctave = isValidOctave(progression.octave) ? progression.octave : 0;
+      var safeTranspose = normalizeTranspose(typeof progression.transpose === 'number' ? progression.transpose : 0);
+      var compactSteps = [];
+      var encodedTotalTicks = 0;
+      for (var i = 0; i < progression.steps.length; i++) {
+          var step = progression.steps[i];
+          var safeBeats = isValidStepBeats(step.beats)
+              ? tick16ToBeat(beatToTick16(step.beats))
+              : sanitizeStepBeats(step.beats);
+          encodedTotalTicks += beatToTick16(safeBeats);
+          compactSteps.push({
+              i: typeof step.id === 'string' && step.id.trim().length > 0 ? step.id : safeId + '-s' + i,
+              d: safeBeats,
+              t: encodeOrderedTargets(step.targets),
+          });
+      }
+      var compactMelody = encodeCompactMelody(progression.melody, tick16ToBeat(encodedTotalTicks));
+      var safeClipTarget = isValidClipTarget$1(state.clipTarget)
+          ? state.clipTarget
+          : 'all';
+      var chordsMuted = Boolean(state.chordsMuted);
+      var melodyMuted = Boolean(state.melodyMuted);
+      var payload = {
+          v: 2,
+          id: safeId,
+          n: safeName,
+          b: safeBpm,
+          o: safeOctave,
+          s: compactSteps,
+          vel: clampMidiVelocity(state.velocity),
+          lp: Boolean(state.loop),
+          ts: Boolean(state.transportSync),
+      };
+      if (safeTranspose !== 0) {
+          payload.k = safeTranspose;
+      }
+      if (compactMelody.length > 0) {
+          payload.m = compactMelody;
+      }
+      if (safeClipTarget !== 'all') {
+          payload.ct = safeClipTarget;
+      }
+      if (chordsMuted) {
+          payload.cm = true;
+      }
+      if (melodyMuted) {
+          payload.mm = true;
+      }
+      if (typeof progression.isPreset === 'boolean') {
+          payload.p = progression.isPreset;
+      }
+      var encoded = toBase64UrlBytes(encodeUtf8(JSON.stringify(payload)));
+      if (encoded.length > maxLength) {
+          throw new Error('Encoded M4L state length (' +
+              encoded.length +
+              ') exceeds maxLength limit (' +
+              maxLength +
+              ').');
+      }
+      return encoded;
+  }
+  /** Decodes and validates a pattr-safe Base64URL M4L state blob (v1 or v2) without throwing. */
   function decodeM4lState(encoded, lattice, maxLength) {
       if (lattice === void 0) { lattice = DEFAULT_LATTICE$1; }
       if (maxLength === void 0) { maxLength = MAX_M4L_STATE_LENGTH; }
@@ -1519,9 +2584,10 @@ var __TonnetzUiBundle = (function (exports) {
       try {
           var json = decodeUtf8(fromBase64UrlBytes(trimmed));
           var parsed = JSON.parse(json);
-          if (!isPlainRecord(parsed) || parsed.v !== 1) {
+          if (!isPlainRecord(parsed) || (parsed.v !== 1 && parsed.v !== 2)) {
               return { state: null, error: 'Unsupported M4L state version.' };
           }
+          var wireVersion = parsed.v;
           if (typeof parsed.id !== 'string' ||
               parsed.id.trim().length === 0 ||
               typeof parsed.n !== 'string' ||
@@ -1535,6 +2601,36 @@ var __TonnetzUiBundle = (function (exports) {
               !Array.isArray(parsed.s)) {
               return { state: null, error: 'M4L state contains invalid metadata or flags.' };
           }
+          var transpose = 0;
+          var clipTarget = 'all';
+          var chordsMuted = false;
+          var melodyMuted = false;
+          if (wireVersion === 2) {
+              if (parsed.k !== undefined) {
+                  if (!isValidTranspose(parsed.k)) {
+                      return { state: null, error: 'M4L state contains invalid transpose.' };
+                  }
+                  transpose = parsed.k;
+              }
+              if (parsed.ct !== undefined) {
+                  if (!isValidClipTarget$1(parsed.ct)) {
+                      return { state: null, error: 'M4L state contains invalid clipTarget.' };
+                  }
+                  clipTarget = parsed.ct;
+              }
+              if (parsed.cm !== undefined) {
+                  if (typeof parsed.cm !== 'boolean') {
+                      return { state: null, error: 'M4L state contains invalid chordsMuted flag.' };
+                  }
+                  chordsMuted = parsed.cm;
+              }
+              if (parsed.mm !== undefined) {
+                  if (typeof parsed.mm !== 'boolean') {
+                      return { state: null, error: 'M4L state contains invalid melodyMuted flag.' };
+                  }
+                  melodyMuted = parsed.mm;
+              }
+          }
           var progId = parsed.id.trim().slice(0, 80);
           var steps = [];
           for (var i = 0; i < parsed.s.length; i++) {
@@ -1545,7 +2641,20 @@ var __TonnetzUiBundle = (function (exports) {
               if (rawStep.i !== undefined && (typeof rawStep.i !== 'string' || rawStep.i.trim().length === 0)) {
                   return { state: null, error: 'M4L state contains an invalid step id.' };
               }
-              if (!isValidBeatCount(rawStep.d) || !Array.isArray(rawStep.t) || rawStep.t.length === 0) {
+              var stepBeats = void 0;
+              if (wireVersion === 1) {
+                  if (!isValidV1BeatCount(rawStep.d)) {
+                      return { state: null, error: 'M4L state step has invalid beats or empty targets.' };
+                  }
+                  stepBeats = rawStep.d;
+              }
+              else {
+                  if (!isValidStepBeats(rawStep.d)) {
+                      return { state: null, error: 'M4L state step has invalid beats or empty targets.' };
+                  }
+                  stepBeats = tick16ToBeat(beatToTick16(rawStep.d));
+              }
+              if (!Array.isArray(rawStep.t) || rawStep.t.length === 0) {
                   return { state: null, error: 'M4L state step has invalid beats or empty targets.' };
               }
               var targets = [];
@@ -1558,9 +2667,20 @@ var __TonnetzUiBundle = (function (exports) {
               }
               steps.push({
                   id: typeof rawStep.i === 'string' ? rawStep.i : progId + '-s' + i,
-                  beats: rawStep.d,
+                  beats: stepBeats,
                   targets: targets,
               });
+          }
+          var melody = [];
+          if (wireVersion === 2 && parsed.m !== undefined) {
+              var melodyResult = decodeCompactMelody(parsed.m, getTotalBeats(steps));
+              if (melodyResult.melody === null) {
+                  return {
+                      state: null,
+                      error: melodyResult.error || 'M4L state contains invalid melody data.',
+                  };
+              }
+              melody = melodyResult.melody;
           }
           var progression = {
               id: progId,
@@ -1568,17 +2688,22 @@ var __TonnetzUiBundle = (function (exports) {
               bpm: Math.round(parsed.b),
               octave: parsed.o,
               steps: steps,
+              transpose: transpose,
+              melody: melody,
           };
           if (typeof parsed.p === 'boolean') {
               progression.isPreset = parsed.p;
           }
           return {
               state: {
-                  version: 1,
+                  version: 2,
                   progression: progression,
                   velocity: parsed.vel,
                   loop: parsed.lp,
                   transportSync: parsed.ts,
+                  clipTarget: clipTarget,
+                  chordsMuted: chordsMuted,
+                  melodyMuted: melodyMuted,
               },
               error: null,
           };
@@ -1589,6 +2714,482 @@ var __TonnetzUiBundle = (function (exports) {
               error: err instanceof Error ? err.message : 'Could not decode M4L state.',
           };
       }
+  }
+
+  var MAJOR_SCALE_INTERVALS = [0, 2, 4, 5, 7, 9, 11];
+  var MINOR_SCALE_INTERVALS = [0, 2, 3, 5, 7, 8, 10];
+  function imul32(a, b) {
+      var ah = (a >>> 16) & 0xffff;
+      var al = a & 0xffff;
+      var bh = (b >>> 16) & 0xffff;
+      var bl = b & 0xffff;
+      return (al * bl + (((ah * bl + al * bh) << 16) >>> 0)) | 0;
+  }
+  /** Deterministic 32-bit PRNG (`mulberry32`) implemented in pure ES5 arithmetic. */
+  function mulberry32(seed) {
+      var state = (typeof seed === 'number' && isFinite(seed) ? Math.floor(seed) : 1) >>> 0;
+      return function nextRandom() {
+          state = (state + 0x6d2b79f5) | 0;
+          var t = imul32(state ^ (state >>> 15), 1 | state);
+          t = (t + imul32(t ^ (t >>> 7), 61 | t)) ^ t;
+          return ((t ^ (t >>> 14)) >>> 0) / 4294967296;
+      };
+  }
+  function getStyleSalt(style) {
+      switch (style) {
+          case 'lyrical':
+              return 0x11a5;
+          case 'arpeggio':
+              return 0x22b7;
+          case 'syncopated':
+              return 0x33c9;
+          case 'counterline':
+              return 0x44db;
+      }
+  }
+  function containsNumber$1(arr, value) {
+      for (var i = 0; i < arr.length; i++) {
+          if (arr[i] === value)
+              return true;
+      }
+      return false;
+  }
+  function collectPitchesForPcs(pcs, minMidi, maxMidi) {
+      var result = [];
+      if (pcs.length === 0)
+          return result;
+      for (var midi = minMidi; midi <= maxMidi; midi++) {
+          if (containsNumber$1(pcs, normalizePc(midi))) {
+              result.push(midi);
+          }
+      }
+      return result;
+  }
+  function findClosestMidi(targetMidi, candidates, avoidSameAs) {
+      if (candidates.length === 0) {
+          return targetMidi;
+      }
+      var best = candidates[0];
+      var bestScore = Math.abs(best - targetMidi) + (avoidSameAs === best ? 2 : 0);
+      for (var i = 1; i < candidates.length; i++) {
+          var candidate = candidates[i];
+          var score = Math.abs(candidate - targetMidi) + (avoidSameAs === candidate ? 2 : 0);
+          if (score < bestScore) {
+              bestScore = score;
+              best = candidate;
+          }
+      }
+      return best;
+  }
+  function buildStepScalePcs(chordPcs, rootPc) {
+      var anchor = rootPc !== null ? normalizePc(rootPc) : chordPcs.length > 0 ? chordPcs[0] : 0;
+      var hasMinorThird = containsNumber$1(chordPcs, normalizePc(anchor + 3)) &&
+          !containsNumber$1(chordPcs, normalizePc(anchor + 4));
+      var intervals = hasMinorThird ? MINOR_SCALE_INTERVALS : MAJOR_SCALE_INTERVALS;
+      var pcs = [];
+      for (var i = 0; i < intervals.length; i++) {
+          var pc = normalizePc(anchor + intervals[i]);
+          if (!containsNumber$1(pcs, pc)) {
+              pcs.push(pc);
+          }
+      }
+      for (var i = 0; i < chordPcs.length; i++) {
+          if (!containsNumber$1(pcs, chordPcs[i])) {
+              pcs.push(chordPcs[i]);
+          }
+      }
+      return pcs;
+  }
+  function buildLyricalSubdivisions(durTicks, rng) {
+      if (durTicks <= 0)
+          return [];
+      if (durTicks <= 2)
+          return [durTicks];
+      if (durTicks === 3) {
+          return rng() < 0.65 ? [2, 1] : [3];
+      }
+      if (durTicks === 4) {
+          return rng() < 0.55 ? [2, 2] : [3, 1];
+      }
+      if (durTicks === 5) {
+          return rng() < 0.5 ? [3, 2] : [2, 2, 1];
+      }
+      var parts = [];
+      var remaining = durTicks;
+      while (remaining > 0) {
+          if (remaining <= 4) {
+              if (remaining === 4 && rng() < 0.6) {
+                  parts.push(2, 2);
+              }
+              else if (remaining === 3 && rng() < 0.5) {
+                  parts.push(2, 1);
+              }
+              else {
+                  parts.push(remaining);
+              }
+              break;
+          }
+          var choice = rng();
+          var len = choice < 0.45 ? 2 : choice < 0.85 ? 3 : 4;
+          parts.push(len);
+          remaining -= len;
+      }
+      return parts;
+  }
+  function buildArpeggioSubdivisions(durTicks, rng) {
+      if (durTicks <= 0)
+          return [];
+      if (durTicks === 1)
+          return [1];
+      if (durTicks === 2)
+          return rng() < 0.4 ? [1, 1] : [2];
+      if (durTicks === 3)
+          return rng() < 0.6 ? [1, 1, 1] : [2, 1];
+      var useSixteenths = durTicks <= 4 ? rng() < 0.35 : rng() < 0.25;
+      var pulse = useSixteenths ? 1 : 2;
+      var parts = [];
+      var remaining = durTicks;
+      while (remaining > 0) {
+          var take = remaining >= pulse ? pulse : remaining;
+          parts.push(take);
+          remaining -= take;
+      }
+      return parts;
+  }
+  function buildSyncopatedCells(durTicks, rng) {
+      if (durTicks <= 0)
+          return [];
+      if (durTicks === 1) {
+          return [{ offset: 0, dur: 1, isAnticipation: false }];
+      }
+      if (durTicks === 2) {
+          return rng() < 0.5
+              ? [{ offset: 0, dur: 2, isAnticipation: false }]
+              : [
+                  { offset: 0, dur: 1, isAnticipation: false },
+                  { offset: 1, dur: 1, isAnticipation: true },
+              ];
+      }
+      if (durTicks === 3) {
+          return rng() < 0.45
+              ? [{ offset: 0, dur: 3, isAnticipation: true }]
+              : [
+                  { offset: 0, dur: 2, isAnticipation: false },
+                  { offset: 2, dur: 1, isAnticipation: true },
+              ];
+      }
+      var cells = [];
+      var offset = 0;
+      while (offset < durTicks) {
+          var remaining = durTicks - offset;
+          if (remaining <= 3) {
+              cells.push({
+                  offset: offset,
+                  dur: remaining,
+                  isAnticipation: true,
+              });
+              break;
+          }
+          var len = 3;
+          if (remaining === 4) {
+              len = rng() < 0.7 ? 3 : 2;
+          }
+          else if (remaining === 5) {
+              len = rng() < 0.5 ? 3 : 2;
+          }
+          else {
+              var r = rng();
+              len = r < 0.6 ? 3 : r < 0.85 ? 2 : 1;
+          }
+          var leaveRest = remaining >= 5 && offset > 0 && rng() < 0.25;
+          var noteDur = leaveRest && len >= 2 ? len - 1 : len;
+          cells.push({
+              offset: offset,
+              dur: noteDur,
+              isAnticipation: offset + len >= durTicks,
+          });
+          offset += len;
+      }
+      return cells;
+  }
+  function buildCounterlineSubdivisions(durTicks, rng) {
+      if (durTicks <= 0)
+          return [];
+      if (durTicks <= 2)
+          return [durTicks];
+      if (durTicks === 3)
+          return rng() < 0.5 ? [3] : [2, 1];
+      if (durTicks === 4)
+          return rng() < 0.45 ? [4] : [2, 2];
+      if (durTicks === 5)
+          return rng() < 0.5 ? [3, 2] : [2, 3];
+      var parts = [];
+      var remaining = durTicks;
+      while (remaining > 0) {
+          if (remaining <= 4) {
+              parts.push(remaining);
+              break;
+          }
+          var len = rng() < 0.55 ? 4 : rng() < 0.85 ? 3 : 2;
+          parts.push(len);
+          remaining -= len;
+      }
+      return parts;
+  }
+  function pickNearestStepNeighbor(prevMidi, scaleMidis, chordMidis, rng) {
+      var pool = scaleMidis.length > 0 ? scaleMidis : chordMidis;
+      if (pool.length === 0)
+          return prevMidi;
+      var nearby = [];
+      for (var i = 0; i < pool.length; i++) {
+          var dist = Math.abs(pool[i] - prevMidi);
+          if (dist >= 1 && dist <= 4) {
+              nearby.push(pool[i]);
+          }
+      }
+      if (nearby.length > 0) {
+          var idx = Math.floor(rng() * nearby.length);
+          return nearby[idx];
+      }
+      return findClosestMidi(prevMidi, pool, prevMidi);
+  }
+  function collectStepMetadata(steps) {
+      var metas = [];
+      var cursorTick = 0;
+      for (var i = 0; i < steps.length; i++) {
+          var step = steps[i];
+          var safeBeats = typeof step.beats === 'number' && isFinite(step.beats) && step.beats > 0 ? step.beats : 0;
+          var durTicks = safeBeats > 0 ? beatToTick16(safeBeats) : 0;
+          var chordPcs = step.targets.length > 0 ? getTargetsPitchClasses(step.targets, 0) : [];
+          var bassRootPc = step.targets.length > 0 ? getTargetRootPc(step.targets[0], 0) : null;
+          var chordIdentity = step.targets.length > 0 ? describeTargets(step.targets, 0) : null;
+          metas.push({
+              step: step,
+              startTick: cursorTick,
+              durTicks: durTicks,
+              chordPcs: chordPcs,
+              bassRootPc: bassRootPc,
+              chordRootPc: chordIdentity ? chordIdentity.root : null,
+          });
+          cursorTick += durTicks;
+      }
+      return { metas: metas, totalTicks: cursorTick };
+  }
+  function findNextNonRestChordPcs(metas, fromIndex) {
+      for (var i = fromIndex + 1; i < metas.length; i++) {
+          if (metas[i].chordPcs.length > 0 && metas[i].durTicks > 0) {
+              return metas[i].chordPcs;
+          }
+      }
+      return [];
+  }
+  /**
+   * Generates an editable, deterministic `MelodyNote[]` sequence in untransposed base-C
+   * MIDI space (`[48..84]`) tailored to the progression's chords, timing, style, and seed.
+   */
+  function generateMelodyForProgression(progression, style, seed) {
+      if (style === void 0) { style = 'lyrical'; }
+      if (seed === void 0) { seed = 1; }
+      if (!progression || !Array.isArray(progression.steps) || progression.steps.length === 0) {
+          return [];
+      }
+      var totalBeats = getTotalBeats(progression.steps);
+      if (totalBeats <= 0) {
+          return [];
+      }
+      var safeSeed = typeof seed === 'number' && isFinite(seed) ? Math.floor(seed) : 1;
+      var mixedSeed = (imul32(safeSeed, 0x9e3779b1) ^ getStyleSalt(style)) >>> 0;
+      var rng = mulberry32(mixedSeed);
+      var collected = collectStepMetadata(progression.steps);
+      var metas = collected.metas;
+      var totalTicks = collected.totalTicks;
+      if (totalTicks <= 0) {
+          return [];
+      }
+      var rawNotes = [];
+      var noteCounter = 0;
+      function pushNote(startTick, durTick, midi) {
+          var id = 'gen-' + style + '-' + safeSeed + '-' + noteCounter;
+          noteCounter += 1;
+          rawNotes.push({
+              id: id,
+              startBeat: tick16ToBeat(startTick),
+              durationBeats: tick16ToBeat(durTick),
+              midi: midi,
+          });
+      }
+      if (style === 'lyrical') {
+          var prevMidi = 65 + Math.floor(rng() * 10); // 65..74
+          for (var s = 0; s < metas.length; s++) {
+              var meta = metas[s];
+              if (meta.durTicks <= 0 || meta.chordPcs.length === 0)
+                  continue;
+              var chordMidis = collectPitchesForPcs(meta.chordPcs, 60, 81);
+              var scalePcs = buildStepScalePcs(meta.chordPcs, meta.chordRootPc);
+              var scaleMidis = collectPitchesForPcs(scalePcs, 60, 81);
+              var colorPcs = meta.chordPcs.length > 1 ? meta.chordPcs.slice(1) : meta.chordPcs;
+              var colorMidis = collectPitchesForPcs(colorPcs, 60, 81);
+              var subDurs = buildLyricalSubdivisions(meta.durTicks, rng);
+              var cursor = meta.startTick;
+              for (var k = 0; k < subDurs.length; k++) {
+                  var dur = subDurs[k];
+                  var midi = void 0;
+                  if (k === 0) {
+                      // Strong downbeat: always a chord tone, preferring 3rd/5th/7th when available.
+                      var pool = colorMidis.length > 0 && rng() < 0.72 ? colorMidis : chordMidis;
+                      var anchorShift = s === 0 ? Math.floor(rng() * 5) - 2 : 0;
+                      midi = findClosestMidi(prevMidi + anchorShift, pool, s > 0 ? prevMidi : null);
+                  }
+                  else if (rng() < 0.38) {
+                      midi = findClosestMidi(prevMidi + (rng() < 0.5 ? 2 : -2), chordMidis, prevMidi);
+                  }
+                  else {
+                      midi = pickNearestStepNeighbor(prevMidi, scaleMidis, chordMidis, rng);
+                  }
+                  // Occasional phrase breath on phrase boundaries without dropping downbeat.
+                  if (k === subDurs.length - 1 &&
+                      dur >= 2 &&
+                      subDurs.length >= 2 &&
+                      (s % 2 === 1 || s === metas.length - 1) &&
+                      rng() < 0.4) {
+                      dur -= 1;
+                  }
+                  pushNote(cursor, dur, midi);
+                  prevMidi = midi;
+                  cursor += subDurs[k];
+              }
+          }
+      }
+      else if (style === 'arpeggio') {
+          var prevMidi = 62 + Math.floor(rng() * 8); // 62..69
+          for (var s = 0; s < metas.length; s++) {
+              var meta = metas[s];
+              if (meta.durTicks <= 0 || meta.chordPcs.length === 0)
+                  continue;
+              var chordMidis = collectPitchesForPcs(meta.chordPcs, 60, 81);
+              var subDurs = buildArpeggioSubdivisions(meta.durTicks, rng);
+              var closestStart = findClosestMidi(prevMidi, chordMidis, null);
+              var startIdx = 0;
+              for (var idx = 0; idx < chordMidis.length; idx++) {
+                  if (chordMidis[idx] === closestStart) {
+                      startIdx = idx;
+                      break;
+                  }
+              }
+              if (s === 0 && chordMidis.length > 1) {
+                  startIdx = Math.floor(rng() * Math.min(3, chordMidis.length));
+              }
+              var modeRoll = rng();
+              var direction = modeRoll < 0.45 ? 1 : modeRoll < 0.8 ? -1 : 0; // 0 = wave
+              var cursor = meta.startTick;
+              for (var k = 0; k < subDurs.length; k++) {
+                  var arpIdx = void 0;
+                  if (direction === 1) {
+                      arpIdx = (startIdx + k) % chordMidis.length;
+                  }
+                  else if (direction === -1) {
+                      arpIdx =
+                          (((startIdx - k) % chordMidis.length) + chordMidis.length) % chordMidis.length;
+                  }
+                  else {
+                      var span = chordMidis.length > 1 ? chordMidis.length - 1 : 1;
+                      var stepPos = k % (span * 2);
+                      var waveOffset = stepPos <= span ? stepPos : span * 2 - stepPos;
+                      arpIdx = (startIdx + waveOffset) % chordMidis.length;
+                  }
+                  var midi = chordMidis[arpIdx];
+                  pushNote(cursor, subDurs[k], midi);
+                  prevMidi = midi;
+                  cursor += subDurs[k];
+              }
+          }
+      }
+      else if (style === 'syncopated') {
+          var prevMidi = 64 + Math.floor(rng() * 11); // 64..74
+          var skipDownbeatTicks = 0;
+          for (var s = 0; s < metas.length; s++) {
+              var meta = metas[s];
+              if (meta.durTicks <= 0 || meta.chordPcs.length === 0) {
+                  skipDownbeatTicks = 0;
+                  continue;
+              }
+              var effectiveStart = meta.startTick + skipDownbeatTicks;
+              var effectiveDur = meta.durTicks - skipDownbeatTicks;
+              skipDownbeatTicks = 0;
+              if (effectiveDur <= 0) {
+                  continue;
+              }
+              var chordMidis = collectPitchesForPcs(meta.chordPcs, 60, 83);
+              var nextChordPcs = findNextNonRestChordPcs(metas, s);
+              var nextChordMidis = collectPitchesForPcs(nextChordPcs, 60, 83);
+              var cells = buildSyncopatedCells(effectiveDur, rng);
+              for (var c = 0; c < cells.length; c++) {
+                  var cell = cells[c];
+                  var noteStart = effectiveStart + cell.offset;
+                  var noteDur = cell.dur;
+                  var pool = chordMidis;
+                  // Anticipate the upcoming step's harmony across the boundary when space permits.
+                  var canTieAcross = cell.isAnticipation &&
+                      nextChordMidis.length > 0 &&
+                      s + 1 < metas.length &&
+                      metas[s + 1].durTicks >= 2 &&
+                      noteStart + cell.dur === meta.startTick + meta.durTicks &&
+                      rng() < 0.6;
+                  if (canTieAcross) {
+                      pool = nextChordMidis;
+                      noteDur += 1;
+                      skipDownbeatTicks = 1;
+                  }
+                  else if (c > 0 && rng() < 0.3) {
+                      var scaleMidis = collectPitchesForPcs(buildStepScalePcs(meta.chordPcs, meta.chordRootPc), 60, 83);
+                      if (scaleMidis.length > 0) {
+                          pool = scaleMidis;
+                      }
+                  }
+                  var shift = c === 0 && s === 0 ? Math.floor(rng() * 5) - 2 : rng() < 0.5 ? 2 : -2;
+                  var midi = findClosestMidi(prevMidi + shift, pool, c > 0 ? prevMidi : null);
+                  pushNote(noteStart, noteDur, midi);
+                  prevMidi = midi;
+              }
+          }
+      }
+      else {
+          // 'counterline': lower register (C3..G4 = 48..67), tracking bass/root on downbeats.
+          var prevMidi = 52 + Math.floor(rng() * 6); // 52..57
+          for (var s = 0; s < metas.length; s++) {
+              var meta = metas[s];
+              if (meta.durTicks <= 0 || meta.chordPcs.length === 0)
+                  continue;
+              var rootPc = meta.bassRootPc !== null ? meta.bassRootPc : meta.chordPcs[0];
+              var rootMidis = collectPitchesForPcs([rootPc], 48, 67);
+              var chordMidis = collectPitchesForPcs(meta.chordPcs, 48, 67);
+              var scaleMidis = collectPitchesForPcs(buildStepScalePcs(meta.chordPcs, meta.chordRootPc), 48, 67);
+              var subDurs = buildCounterlineSubdivisions(meta.durTicks, rng);
+              var cursor = meta.startTick;
+              for (var k = 0; k < subDurs.length; k++) {
+                  var midi = void 0;
+                  if (k === 0) {
+                      // Prefer C3..C4 range for steady bass foundation while staying in 48..67
+                      var lowRoots = collectPitchesForPcs([rootPc], 48, 60);
+                      var pool = lowRoots.length > 0 ? lowRoots : rootMidis;
+                      var nudge = s === 0 ? (rng() < 0.5 ? -3 : 3) : 0;
+                      midi = findClosestMidi(prevMidi + nudge, pool, null);
+                  }
+                  else if (k === subDurs.length - 1 && meta.chordPcs.length > 1) {
+                      // Approach or chord 5th/3rd motion
+                      var altPool = scaleMidis.length > 0 ? scaleMidis : chordMidis;
+                      midi = findClosestMidi(prevMidi + (rng() < 0.5 ? 2 : -2), altPool, prevMidi);
+                  }
+                  else {
+                      midi = findClosestMidi(prevMidi + (rng() < 0.5 ? 4 : -3), chordMidis, prevMidi);
+                  }
+                  pushNote(cursor, subDurs[k], midi);
+                  prevMidi = midi;
+                  cursor += subDurs[k];
+              }
+          }
+      }
+      return sanitizeMelodyNotes(rawNotes, totalBeats);
   }
 
   var __assign$1 = (undefined && undefined.__assign) || function () {
@@ -1715,6 +3316,8 @@ var __TonnetzUiBundle = (function (exports) {
       },
   ];
 
+  var QUICK_STEP_BEATS = [0.5, 1, 1.5, 2, 3, 4, 6, 8];
+
   var __assign = (undefined && undefined.__assign) || function () {
       __assign = Object.assign || function(t) {
           for (var s, i = 1, n = arguments.length; i < n; i++) {
@@ -1755,6 +3358,11 @@ var __TonnetzUiBundle = (function (exports) {
   var DEFAULT_MIDI_VELOCITY = 96;
   var MIN_BPM = 40;
   var MAX_BPM = 200;
+  var MAX_HISTORY_DEPTH = 100;
+  var STANDARD_CYCLE_BEATS = [1, 2, 4];
+  var MELODY_STYLES$1 = ['lyrical', 'arpeggio', 'syncopated', 'counterline'];
+  var MELODY_GRIDS = [1, 0.5, 0.25];
+  var CLIP_TARGETS$1 = ['all', 'chords', 'melody'];
   function cloneTarget(target) {
       if (target.kind === 'node') {
           return { kind: 'node', u: target.u, v: target.v };
@@ -1775,17 +3383,40 @@ var __TonnetzUiBundle = (function (exports) {
           targets: cloneTargets(step.targets),
       };
   }
+  function cloneMelodyList(melody) {
+      if (!Array.isArray(melody)) {
+          return [];
+      }
+      var copy = [];
+      for (var i = 0; i < melody.length; i++) {
+          var n = melody[i];
+          var cloned = {
+              id: n.id,
+              startBeat: n.startBeat,
+              durationBeats: n.durationBeats,
+              midi: n.midi,
+          };
+          if (typeof n.velocity === 'number' && isFinite(n.velocity)) {
+              cloned.velocity = n.velocity;
+          }
+          copy.push(cloned);
+      }
+      return copy;
+  }
   function cloneProgressionData(prog) {
       var steps = [];
       for (var i = 0; i < prog.steps.length; i++) {
           steps.push(cloneStep(prog.steps[i]));
       }
+      var totalBeats = getTotalBeats(steps);
       var cloned = {
           id: prog.id,
           name: prog.name,
           bpm: prog.bpm,
           octave: prog.octave,
+          transpose: normalizeTranspose(typeof prog.transpose === 'number' ? prog.transpose : 0),
           steps: steps,
+          melody: sanitizeMelodyNotes(cloneMelodyList(prog.melody), totalBeats),
       };
       if (typeof prog.isPreset === 'boolean') {
           cloned.isPreset = prog.isPreset;
@@ -1809,12 +3440,16 @@ var __TonnetzUiBundle = (function (exports) {
       }
       return next;
   }
-  function nextBeatCount(beats) {
-      if (beats === 1)
-          return 2;
-      if (beats === 2)
-          return 4;
-      return 1;
+  function nextBeatCount(beats, quick) {
+      if (quick === void 0) { quick = false; }
+      var list = quick ? QUICK_STEP_BEATS : STANDARD_CYCLE_BEATS;
+      var currentTicks = beatToTick16(beats);
+      for (var i = 0; i < list.length; i++) {
+          if (beatToTick16(list[i]) > currentTicks) {
+              return list[i];
+          }
+      }
+      return list[0];
   }
   function clampBpmValue(bpm) {
       var rounded = Math.round(bpm);
@@ -1832,6 +3467,24 @@ var __TonnetzUiBundle = (function (exports) {
           return 1;
       return 0;
   }
+  function isValidEntryMode(value) {
+      return value === 'chords' || value === 'melody';
+  }
+  function isValidViewMode(value) {
+      return value === 'lattice' || value === 'split' || value === 'melody';
+  }
+  function isValidClipTarget(value) {
+      return value === 'all' || value === 'chords' || value === 'melody';
+  }
+  function isValidMelodyStyle(value) {
+      return (value === 'lyrical' ||
+          value === 'arpeggio' ||
+          value === 'syncopated' ||
+          value === 'counterline');
+  }
+  function isValidMelodyGrid(value) {
+      return value === 0.25 || value === 0.5 || value === 1;
+  }
   function findPresetIndexById(id) {
       for (var i = 0; i < STARTER_PRESETS.length; i++) {
           if (STARTER_PRESETS[i].id === id) {
@@ -1840,12 +3493,13 @@ var __TonnetzUiBundle = (function (exports) {
       }
       return -1;
   }
-  function computeVoicedPitches(targets, octave) {
+  function computeVoicedPitches(targets, octave, transpose) {
+      if (transpose === void 0) { transpose = 0; }
       if (targets.length === 0) {
           return [];
       }
-      var pcs = getTargetsPitchClasses(targets);
-      var rootPc = getTargetRootPc(targets[0]);
+      var pcs = getTargetsPitchClasses(targets, transpose);
+      var rootPc = getTargetRootPc(targets[0], transpose);
       var raw = voiceChord(pcs, rootPc, octave);
       var seen = {};
       var result = [];
@@ -1867,20 +3521,93 @@ var __TonnetzUiBundle = (function (exports) {
               nums.push(n);
           }
       }
-      nums.sort(function (a, b) { return a - b; });
+      nums.sort(function compareNums(a, b) {
+          return a - b;
+      });
       return nums;
   }
+  function getTotalTicks16(steps) {
+      var total = 0;
+      for (var i = 0; i < steps.length; i++) {
+          var beats = steps[i].beats;
+          if (typeof beats === 'number' && isFinite(beats) && beats > 0) {
+              total += beatToTick16(beats);
+          }
+      }
+      return total;
+  }
+  function areMelodiesEqual(a, b) {
+      if (a.length !== b.length)
+          return false;
+      for (var i = 0; i < a.length; i++) {
+          var na = a[i];
+          var nb = b[i];
+          if (na.id !== nb.id ||
+              beatToTick16(na.startBeat) !== beatToTick16(nb.startBeat) ||
+              beatToTick16(na.durationBeats) !== beatToTick16(nb.durationBeats) ||
+              na.midi !== nb.midi ||
+              na.velocity !== nb.velocity) {
+              return false;
+          }
+      }
+      return true;
+  }
+  function clampCursorTick(tick16, totalTicks, grid) {
+      if (totalTicks <= 0 || typeof tick16 !== 'number' || !isFinite(tick16) || tick16 <= 0) {
+          return 0;
+      }
+      var rounded = Math.round(tick16);
+      if (rounded < totalTicks) {
+          return rounded;
+      }
+      var gridTicks = Math.max(1, beatToTick16(grid));
+      return Math.max(0, totalTicks - gridTicks);
+  }
+  function advanceCursorTick(currentTick16, stepTicks, totalTicks) {
+      if (totalTicks <= 0) {
+          return 0;
+      }
+      var safeCurrent = typeof currentTick16 === 'number' && isFinite(currentTick16) && currentTick16 >= 0
+          ? Math.round(currentTick16)
+          : 0;
+      var base = safeCurrent < totalTicks ? safeCurrent : 0;
+      var inc = stepTicks >= 1 ? Math.round(stepTicks) : 1;
+      var next = base + inc;
+      return next >= totalTicks ? 0 : next;
+  }
+  function findNoteById(melody, noteId) {
+      if (!noteId)
+          return null;
+      for (var i = 0; i < melody.length; i++) {
+          if (melody[i].id === noteId) {
+              return melody[i];
+          }
+      }
+      return null;
+  }
+  function findNoteAtTickAndMidi(melody, startTick16, midi) {
+      for (var i = 0; i < melody.length; i++) {
+          if (beatToTick16(melody[i].startBeat) === startTick16 && melody[i].midi === midi) {
+              return melody[i];
+          }
+      }
+      return null;
+  }
   /**
-   * Pure framework-free Max for Live controller managing lattice selection, Shift staging,
-   * progression editing, toggleable Ableton transport sync vs standalone ticks, live BPM,
-   * refcounted audition/sequence note pools, LOM clip payload emission, and pattr persistence.
+   * Pure framework-free Max for Live controller managing key-centered Tonnetz lattice selection,
+   * Shift staging, flexible quarter-beat progression editing, 16th-tick chord + melody playback,
+   * Piano-Roll editing, vertex melody entry, deterministic auto-generation, undo/redo,
+   * 3-pool refcounted MIDI output, LOM clip targets, and v1/v2 pattr persistence.
    */
   var M4lController = /** @class */ (function () {
       function M4lController(lattice) {
           if (lattice === void 0) { lattice = buildTonnetzLattice(); }
           this.lattice = lattice;
+          var initialOrigin = lattice.nodeById.get('n:0,0');
+          var initialTranspose = initialOrigin ? normalizeTranspose(initialOrigin.pc) : 0;
           var starter = cloneProgressionData(STARTER_PRESETS[0]);
           starter.isPreset = true;
+          starter.transpose = initialTranspose;
           this.progression = starter;
           this.selection =
               starter.steps.length > 0 ? cloneTargets(starter.steps[0].targets) : [];
@@ -1890,28 +3617,53 @@ var __TonnetzUiBundle = (function (exports) {
           this.livePlaying = false;
           this.standalonePlaying = false;
           this.playingStepIndex = null;
+          this.playingTick16 = null;
           this.shiftHeld = false;
           this.shiftStagingActive = false;
           this.status = 'Loaded "' + starter.name + '"';
           this.presetIndex = 0;
           this.stepIdCounter = 0;
-          this.lastBeat = null;
+          this.entryMode = 'chords';
+          this.viewMode = 'lattice';
+          this.clipTarget = 'all';
+          this.melodyStyle = 'lyrical';
+          this.melodyGrid = 0.5;
+          this.melodyOctave = 0;
+          this.melodyCursorTick16 = 0;
+          this.selectedMelodyNoteId = null;
+          this.melodySeed = 0;
+          this.chordsMuted = false;
+          this.melodyMuted = false;
+          this.lastTick16 = null;
           this.lastCycleIndex = null;
-          this.localBeat = 0;
+          this.localTick16 = 0;
           this.auditionCounts = {};
           this.sequenceCounts = {};
+          this.melodyCounts = {};
+          this.activeMelodyInstances = [];
+          this.undoStack = [];
+          this.redoStack = [];
       }
+      M4lController.prototype.getTranspose = function () {
+          return normalizeTranspose(typeof this.progression.transpose === 'number' ? this.progression.transpose : 0);
+      };
+      M4lController.prototype.getMelody = function () {
+          return Array.isArray(this.progression.melody) ? this.progression.melody : [];
+      };
       M4lController.prototype.getLattice = function () {
           return this.lattice;
       };
       M4lController.prototype.getState = function () {
-          var activeChord = describeTargets(this.selection);
-          var activeVoicedPitches = computeVoicedPitches(this.selection, this.progression.octave);
+          var transpose = this.getTranspose();
+          var melody = cloneMelodyList(this.getMelody());
+          var activeChord = describeTargets(this.selection, transpose);
+          var activeVoicedPitches = computeVoicedPitches(this.selection, this.progression.octave, transpose);
           var activeVoicedNotes = [];
           for (var i = 0; i < activeVoicedPitches.length; i++) {
               activeVoicedNotes.push(midiToNoteName(activeVoicedPitches[i]));
           }
           var isPlaying = this.transportSync ? this.livePlaying : this.standalonePlaying;
+          var playheadBeat = this.playingTick16 !== null ? tick16ToBeat(this.playingTick16) : null;
           return {
               progression: cloneProgressionData(this.progression),
               selection: cloneTargets(this.selection),
@@ -1925,32 +3677,52 @@ var __TonnetzUiBundle = (function (exports) {
               livePlaying: this.livePlaying,
               standalonePlaying: this.standalonePlaying,
               playingStepIndex: this.playingStepIndex,
+              playingTick16: this.playingTick16,
+              playheadBeat: playheadBeat,
               shiftHeld: this.shiftHeld,
               status: this.status,
               presetIndex: this.presetIndex,
               heldPitches: this.getHeldPitches(),
+              transpose: transpose,
+              keyName: PITCH_NAMES[transpose],
+              melody: melody,
+              entryMode: this.entryMode,
+              viewMode: this.viewMode,
+              clipTarget: this.clipTarget,
+              melodyStyle: this.melodyStyle,
+              melodyGrid: this.melodyGrid,
+              melodyOctave: this.melodyOctave,
+              melodyCursorBeat: tick16ToBeat(this.melodyCursorTick16),
+              melodyCursorTick16: this.melodyCursorTick16,
+              selectedMelodyNoteId: this.selectedMelodyNoteId,
+              chordsMuted: this.chordsMuted,
+              melodyMuted: this.melodyMuted,
+              canUndo: this.undoStack.length > 0,
+              canRedo: this.redoStack.length > 0,
           };
+      };
+      M4lController.prototype.totalPitchRefCount = function (pitch) {
+          return ((this.auditionCounts[pitch] || 0) +
+              (this.sequenceCounts[pitch] || 0) +
+              (this.melodyCounts[pitch] || 0));
       };
       M4lController.prototype.getHeldPitches = function () {
           var seen = {};
           var pitches = [];
-          var audKeys = sortedNumericKeys(this.auditionCounts);
-          for (var i = 0; i < audKeys.length; i++) {
-              var p = audKeys[i];
-              if (!seen[p]) {
-                  seen[p] = true;
-                  pitches.push(p);
+          var pools = [this.auditionCounts, this.sequenceCounts, this.melodyCounts];
+          for (var pIdx = 0; pIdx < pools.length; pIdx++) {
+              var keys = sortedNumericKeys(pools[pIdx]);
+              for (var i = 0; i < keys.length; i++) {
+                  var p = keys[i];
+                  if (!seen[p]) {
+                      seen[p] = true;
+                      pitches.push(p);
+                  }
               }
           }
-          var seqKeys = sortedNumericKeys(this.sequenceCounts);
-          for (var i = 0; i < seqKeys.length; i++) {
-              var p = seqKeys[i];
-              if (!seen[p]) {
-                  seen[p] = true;
-                  pitches.push(p);
-              }
-          }
-          pitches.sort(function (a, b) { return a - b; });
+          pitches.sort(function comparePitches(a, b) {
+              return a - b;
+          });
           return pitches;
       };
       M4lController.prototype.nextStepId = function () {
@@ -1962,11 +3734,45 @@ var __TonnetzUiBundle = (function (exports) {
           for (var i = 0; i < pitches.length; i++) {
               var pitch = pitches[i];
               delete pool[pitch];
-              var remaining = (this.auditionCounts[pitch] || 0) + (this.sequenceCounts[pitch] || 0);
-              if (remaining <= 0) {
+              if (this.totalPitchRefCount(pitch) <= 0) {
                   effects.push({ type: 'note', pitch: pitch, velocity: 0 });
               }
           }
+      };
+      M4lController.prototype.releaseSinglePoolPitch = function (pool, pitch, effects) {
+          var current = pool[pitch] || 0;
+          if (current <= 0) {
+              return;
+          }
+          if (current <= 1) {
+              delete pool[pitch];
+          }
+          else {
+              pool[pitch] = current - 1;
+          }
+          if (this.totalPitchRefCount(pitch) <= 0) {
+              effects.push({ type: 'note', pitch: pitch, velocity: 0 });
+          }
+      };
+      M4lController.prototype.releaseAllActiveMelody = function (effects) {
+          this.releasePool(this.melodyCounts, effects);
+          this.activeMelodyInstances = [];
+      };
+      M4lController.prototype.releaseExpiredMelodyInstances = function (absTick16, effects) {
+          if (this.activeMelodyInstances.length === 0) {
+              return;
+          }
+          var remaining = [];
+          for (var i = 0; i < this.activeMelodyInstances.length; i++) {
+              var inst = this.activeMelodyInstances[i];
+              if (inst.absEndTick <= absTick16) {
+                  this.releaseSinglePoolPitch(this.melodyCounts, inst.pitch, effects);
+              }
+              else {
+                  remaining.push(inst);
+              }
+          }
+          this.activeMelodyInstances = remaining;
       };
       M4lController.prototype.addPoolNotes = function (pool, pitches, velocity, effects) {
           for (var i = 0; i < pitches.length; i++) {
@@ -1977,7 +3783,7 @@ var __TonnetzUiBundle = (function (exports) {
       };
       M4lController.prototype.triggerAuditionForTargets = function (targets, effects) {
           this.releasePool(this.auditionCounts, effects);
-          var pitches = computeVoicedPitches(targets, this.progression.octave);
+          var pitches = computeVoicedPitches(targets, this.progression.octave, this.getTranspose());
           if (pitches.length === 0) {
               return;
           }
@@ -1987,13 +3793,77 @@ var __TonnetzUiBundle = (function (exports) {
               delayMs: DEFAULT_AUDITION_RELEASE_MS,
           });
       };
+      M4lController.prototype.triggerAuditionForMelodyPitch = function (voicedPitch, effects) {
+          if (this.melodyMuted) {
+              return;
+          }
+          this.releasePool(this.auditionCounts, effects);
+          var safePitch = clampMidiPitch(voicedPitch);
+          this.addPoolNotes(this.auditionCounts, [safePitch], this.velocity, effects);
+          effects.push({
+              type: 'schedule_audition_release',
+              delayMs: DEFAULT_AUDITION_RELEASE_MS,
+          });
+      };
+      M4lController.prototype.captureHistorySnapshot = function () {
+          return {
+              progression: cloneProgressionData(this.progression),
+              selection: cloneTargets(this.selection),
+              presetIndex: this.presetIndex,
+              melodyCursorTick16: this.melodyCursorTick16,
+              selectedMelodyNoteId: this.selectedMelodyNoteId,
+          };
+      };
+      M4lController.prototype.pushUndoSnapshot = function () {
+          this.undoStack.push(this.captureHistorySnapshot());
+          if (this.undoStack.length > MAX_HISTORY_DEPTH) {
+              this.undoStack.shift();
+          }
+          this.redoStack = [];
+      };
+      M4lController.prototype.applyHistorySnapshot = function (snapshot, effects) {
+          var nextProg = cloneProgressionData(snapshot.progression);
+          var nextTranspose = normalizeTranspose(typeof nextProg.transpose === 'number' ? nextProg.transpose : 0);
+          nextProg.transpose = nextTranspose;
+          this.progression = nextProg;
+          this.lattice = buildTonnetzLattice(nextTranspose);
+          this.selection = cloneTargets(snapshot.selection);
+          this.presetIndex = snapshot.presetIndex;
+          var totalTicks = getTotalTicks16(nextProg.steps);
+          this.melodyCursorTick16 = clampCursorTick(snapshot.melodyCursorTick16, totalTicks, this.melodyGrid);
+          this.selectedMelodyNoteId = findNoteById(this.getMelody(), snapshot.selectedMelodyNoteId)
+              ? snapshot.selectedMelodyNoteId
+              : null;
+          if (nextProg.steps.length === 0 || totalTicks <= 0) {
+              var wasStandalone = this.standalonePlaying;
+              this.releasePool(this.sequenceCounts, effects);
+              this.releaseAllActiveMelody(effects);
+              this.standalonePlaying = false;
+              this.resetTransportCursors();
+              if (wasStandalone) {
+                  effects.push({
+                      type: 'standalone_transport',
+                      active: false,
+                      bpm: this.progression.bpm,
+                  });
+              }
+          }
+          else if (this.playingStepIndex !== null) {
+              if (this.playingStepIndex >= nextProg.steps.length) {
+                  this.playingStepIndex = nextProg.steps.length - 1;
+              }
+          }
+      };
       M4lController.prototype.emitStateOut = function (effects) {
           var encoded = encodeM4lState({
-              version: 1,
+              version: 2,
               progression: this.progression,
               velocity: this.velocity,
               loop: this.loop,
               transportSync: this.transportSync,
+              clipTarget: this.clipTarget,
+              chordsMuted: this.chordsMuted,
+              melodyMuted: this.melodyMuted,
           });
           effects.push({ type: 'state_out', encoded: encoded });
       };
@@ -2003,15 +3873,17 @@ var __TonnetzUiBundle = (function (exports) {
       };
       M4lController.prototype.resetTransportCursors = function () {
           this.playingStepIndex = null;
-          this.lastBeat = null;
+          this.playingTick16 = null;
+          this.lastTick16 = null;
           this.lastCycleIndex = null;
-          this.localBeat = 0;
+          this.localTick16 = 0;
       };
-      M4lController.prototype.advanceSequenceToBeat = function (beat, effects, stopStandaloneAtEnd) {
+      M4lController.prototype.advanceTransportToTick16 = function (absTick16, effects, stopStandaloneAtEnd) {
           var steps = this.progression.steps;
-          var totalBeats = getTotalBeats(steps);
-          if (steps.length === 0 || totalBeats <= 0) {
+          var totalTicks = getTotalTicks16(steps);
+          if (steps.length === 0 || totalTicks <= 0) {
               this.releasePool(this.sequenceCounts, effects);
+              this.releaseAllActiveMelody(effects);
               this.resetTransportCursors();
               if (stopStandaloneAtEnd && this.standalonePlaying) {
                   this.standalonePlaying = false;
@@ -2024,11 +3896,14 @@ var __TonnetzUiBundle = (function (exports) {
               this.emitSyncAndRedraw(effects);
               return false;
           }
+          var beat = tick16ToBeat(absTick16);
           var pos = resolveStepAtBeat(steps, beat, this.loop);
           if (pos === null) {
               this.releasePool(this.sequenceCounts, effects);
+              this.releaseAllActiveMelody(effects);
               this.playingStepIndex = null;
-              this.lastBeat = beat;
+              this.playingTick16 = null;
+              this.lastTick16 = absTick16;
               this.lastCycleIndex = null;
               if (stopStandaloneAtEnd && this.standalonePlaying) {
                   this.standalonePlaying = false;
@@ -2041,24 +3916,53 @@ var __TonnetzUiBundle = (function (exports) {
               this.emitSyncAndRedraw(effects);
               return false;
           }
-          var cycleIndex = this.loop ? Math.floor(beat / totalBeats) : 0;
-          var rewound = this.lastBeat !== null && beat < this.lastBeat;
-          var shouldTrigger = this.playingStepIndex === null ||
+          var rewound = this.lastTick16 !== null && absTick16 < this.lastTick16;
+          if (!rewound && this.lastTick16 === absTick16 && this.playingStepIndex !== null) {
+              return true;
+          }
+          if (rewound) {
+              this.releasePool(this.sequenceCounts, effects);
+              this.releaseAllActiveMelody(effects);
+              this.playingStepIndex = null;
+              this.lastCycleIndex = null;
+          }
+          else {
+              this.releaseExpiredMelodyInstances(absTick16, effects);
+          }
+          var cycleIndex = this.loop ? Math.floor(absTick16 / totalTicks) : 0;
+          var tickInCycle = this.loop ? absTick16 % totalTicks : absTick16;
+          var shouldTriggerStep = this.playingStepIndex === null ||
               pos.stepIndex !== this.playingStepIndex ||
               cycleIndex !== this.lastCycleIndex ||
               rewound;
-          this.lastBeat = beat;
+          if (shouldTriggerStep) {
+              this.releasePool(this.sequenceCounts, effects);
+              this.playingStepIndex = pos.stepIndex;
+              if (!this.chordsMuted) {
+                  var step = steps[pos.stepIndex];
+                  var pitches = computeVoicedPitches(step.targets, this.progression.octave, this.getTranspose());
+                  if (pitches.length > 0) {
+                      this.addPoolNotes(this.sequenceCounts, pitches, this.velocity, effects);
+                  }
+              }
+          }
+          if (!this.melodyMuted) {
+              var melodyEvents = buildMelodyNoteEvents(this.getMelody(), tick16ToBeat(totalTicks), this.progression.octave, this.velocity, this.getTranspose());
+              for (var i = 0; i < melodyEvents.length; i++) {
+                  var ev = melodyEvents[i];
+                  if (beatToTick16(ev.startBeat) === tickInCycle) {
+                      var durTicks = Math.max(1, beatToTick16(ev.durationBeats));
+                      this.addPoolNotes(this.melodyCounts, [ev.pitch], ev.velocity, effects);
+                      this.activeMelodyInstances.push({
+                          pitch: ev.pitch,
+                          absEndTick: absTick16 + durTicks,
+                      });
+                  }
+              }
+          }
+          this.lastTick16 = absTick16;
           this.lastCycleIndex = cycleIndex;
-          if (!shouldTrigger) {
-              return true;
-          }
-          this.releasePool(this.sequenceCounts, effects);
-          this.playingStepIndex = pos.stepIndex;
-          var step = steps[pos.stepIndex];
-          var pitches = computeVoicedPitches(step.targets, this.progression.octave);
-          if (pitches.length > 0) {
-              this.addPoolNotes(this.sequenceCounts, pitches, this.velocity, effects);
-          }
+          this.playingTick16 = tickInCycle;
           this.emitSyncAndRedraw(effects);
           return true;
       };
@@ -2079,19 +3983,28 @@ var __TonnetzUiBundle = (function (exports) {
           var shouldAudition = this.shiftStagingActive && this.selection.length > 0;
           this.shiftStagingActive = false;
           if (shouldAudition) {
-              var chord = describeTargets(this.selection);
+              var chord = describeTargets(this.selection, this.getTranspose());
               this.status = 'Auditioning ' + chord.label;
               this.triggerAuditionForTargets(this.selection, effects);
           }
           this.emitSyncAndRedraw(effects);
           return effects;
       };
-      /** Clicks a Tonnetz node or triangle on the lattice. */
+      /**
+       * Clicks a Tonnetz node or triangle on the lattice.
+       * In `'chords'` entry mode: selects & auditions chords (or stages silently when Shift held).
+       * In `'melody'` entry mode: adds/toggles a melody note at `melodyCursorBeat`, auditions it,
+       * and advances the cursor by `melodyGrid`.
+       */
       M4lController.prototype.clickLatticeTarget = function (target) {
           if (!isValidTarget(target, this.lattice)) {
               return [];
           }
+          if (this.entryMode === 'melody' && !this.shiftHeld) {
+              return this.addMelodyVertexNote(target);
+          }
           var effects = [];
+          var transpose = this.getTranspose();
           if (this.shiftHeld) {
               if (!this.shiftStagingActive) {
                   this.shiftStagingActive = true;
@@ -2106,7 +4019,7 @@ var __TonnetzUiBundle = (function (exports) {
                       this.selection = __spreadArray(__spreadArray([], __read$1(cloneTargets(this.selection)), false), [cloneTarget(target)], false);
                   }
               }
-              var chord_1 = describeTargets(this.selection);
+              var chord_1 = describeTargets(this.selection, transpose);
               this.status =
                   this.selection.length > 0
                       ? 'Staged ' + chord_1.label + ' (release Shift to play)'
@@ -2116,9 +4029,51 @@ var __TonnetzUiBundle = (function (exports) {
           }
           this.shiftStagingActive = false;
           this.selection = [cloneTarget(target)];
-          var chord = describeTargets(this.selection);
+          var chord = describeTargets(this.selection, transpose);
           this.status = 'Selected ' + chord.label;
           this.triggerAuditionForTargets(this.selection, effects);
+          this.emitSyncAndRedraw(effects);
+          return effects;
+      };
+      /** Enters a melody note from a Tonnetz vertex or triangle root at `melodyCursorBeat`, auditions it, and advances cursor. */
+      M4lController.prototype.addMelodyVertexNote = function (target) {
+          if (!isValidTarget(target, this.lattice)) {
+              return [];
+          }
+          var effects = [];
+          var totalTicks = getTotalTicks16(this.progression.steps);
+          if (totalTicks <= 0) {
+              this.status = 'Add at least one chord step before entering melody notes.';
+              effects.push({ type: 'status', message: this.status });
+              effects.push({ type: 'redraw' });
+              return effects;
+          }
+          var totalBeats = tick16ToBeat(totalTicks);
+          var cursorTick = clampCursorTick(this.melodyCursorTick16, totalTicks, this.melodyGrid);
+          var cursorBeat = tick16ToBeat(cursorTick);
+          var baseMidi = clampMidiPitch(72 + getTargetRootPc(target, 0) + this.melodyOctave * 12);
+          var nextMelody = toggleOrAddMelodyNote(this.getMelody(), cursorBeat, baseMidi, this.melodyGrid, totalBeats);
+          var added = findNoteAtTickAndMidi(nextMelody, cursorTick, baseMidi);
+          var gridTicks = Math.max(1, beatToTick16(this.melodyGrid));
+          var nextCursorTick = advanceCursorTick(cursorTick, gridTicks, totalTicks);
+          this.pushUndoSnapshot();
+          this.progression = __assign(__assign({}, this.progression), { melody: nextMelody, isPreset: false });
+          this.melodyCursorTick16 = nextCursorTick;
+          this.selectedMelodyNoteId = added ? added.id : null;
+          var voicedPitch = voiceMelodyNote(baseMidi, this.getTranspose(), this.progression.octave);
+          if (added) {
+              this.status =
+                  'Melody ' +
+                      midiToNoteName(voicedPitch) +
+                      ' at ' +
+                      cursorBeat +
+                      'b';
+              this.triggerAuditionForMelodyPitch(voicedPitch, effects);
+          }
+          else {
+              this.status = 'Removed melody note at ' + cursorBeat + 'b';
+          }
+          this.emitStateOut(effects);
           this.emitSyncAndRedraw(effects);
           return effects;
       };
@@ -2131,13 +4086,14 @@ var __TonnetzUiBundle = (function (exports) {
           this.shiftStagingActive = false;
           var cloned = cloneTarget(target);
           this.selection = [cloned];
+          this.pushUndoSnapshot();
           var newStep = {
               id: this.nextStepId(),
               beats: 2,
               targets: [cloneTarget(cloned)],
           };
           this.progression = __assign(__assign({}, this.progression), { steps: __spreadArray(__spreadArray([], __read$1(this.progression.steps), false), [newStep], false), isPreset: false });
-          var chord = describeTargets(this.selection);
+          var chord = describeTargets(this.selection, this.getTranspose());
           this.status = 'Added ' + chord.label + ' (2b)';
           this.triggerAuditionForTargets(this.selection, effects);
           this.emitStateOut(effects);
@@ -2153,13 +4109,14 @@ var __TonnetzUiBundle = (function (exports) {
               effects.push({ type: 'redraw' });
               return effects;
           }
+          this.pushUndoSnapshot();
           var newStep = {
               id: this.nextStepId(),
               beats: 2,
               targets: cloneTargets(this.selection),
           };
           this.progression = __assign(__assign({}, this.progression), { steps: __spreadArray(__spreadArray([], __read$1(this.progression.steps), false), [newStep], false), isPreset: false });
-          var chord = describeTargets(this.selection);
+          var chord = describeTargets(this.selection, this.getTranspose());
           this.status = 'Added ' + chord.label + ' (2b)';
           this.emitStateOut(effects);
           this.emitSyncAndRedraw(effects);
@@ -2174,7 +4131,7 @@ var __TonnetzUiBundle = (function (exports) {
               effects.push({ type: 'redraw' });
               return effects;
           }
-          var chord = describeTargets(this.selection);
+          var chord = describeTargets(this.selection, this.getTranspose());
           this.status = 'Auditioning ' + chord.label;
           this.triggerAuditionForTargets(this.selection, effects);
           this.emitSyncAndRedraw(effects);
@@ -2189,7 +4146,7 @@ var __TonnetzUiBundle = (function (exports) {
           this.emitSyncAndRedraw(effects);
           return effects;
       };
-      /** Releases currently held audition notes (respecting sequence pool refcounts). */
+      /** Releases currently held audition notes (respecting sequence & melody pool refcounts). */
       M4lController.prototype.releaseAudition = function () {
           var effects = [];
           this.releasePool(this.auditionCounts, effects);
@@ -2204,112 +4161,160 @@ var __TonnetzUiBundle = (function (exports) {
           var step = this.progression.steps[stepIndex];
           this.shiftStagingActive = false;
           this.selection = cloneTargets(step.targets);
-          var chord = describeTargets(this.selection);
+          var chord = describeTargets(this.selection, this.getTranspose());
           this.status = 'Step ' + (stepIndex + 1) + ': ' + chord.label;
           this.triggerAuditionForTargets(this.selection, effects);
           this.emitSyncAndRedraw(effects);
           return effects;
       };
-      /** Cycles a step's duration between 1, 2, and 4 beats. */
-      M4lController.prototype.cycleStepBeats = function (stepIndex) {
-          if (stepIndex < 0 || stepIndex >= this.progression.steps.length) {
+      /** Sets a step's duration to a quarter-beat value in `[0.25, 16]` and syncs melody notes. */
+      M4lController.prototype.setStepBeats = function (stepIndex, beats) {
+          var stepsBefore = this.progression.steps;
+          if (stepIndex < 0 ||
+              stepIndex >= stepsBefore.length ||
+              typeof beats !== 'number' ||
+              !isFinite(beats)) {
+              return [];
+          }
+          var nextBeats = sanitizeStepBeats(beats);
+          if (beatToTick16(nextBeats) === beatToTick16(stepsBefore[stepIndex].beats)) {
               return [];
           }
           var effects = [];
-          var steps = [];
-          var updatedBeats = 2;
-          for (var i = 0; i < this.progression.steps.length; i++) {
-              var step = this.progression.steps[i];
+          this.pushUndoSnapshot();
+          var nextSteps = [];
+          for (var i = 0; i < stepsBefore.length; i++) {
+              var step = stepsBefore[i];
               if (i === stepIndex) {
-                  updatedBeats = nextBeatCount(step.beats);
-                  steps.push({
+                  nextSteps.push({
                       id: step.id,
-                      beats: updatedBeats,
+                      beats: nextBeats,
                       targets: cloneTargets(step.targets),
                   });
               }
               else {
-                  steps.push(cloneStep(step));
+                  nextSteps.push(cloneStep(step));
               }
           }
-          this.progression = __assign(__assign({}, this.progression), { steps: steps, isPreset: false });
-          this.status = 'Step ' + (stepIndex + 1) + ' duration: ' + updatedBeats + 'b';
+          var nextMelody = adjustMelodyForStepResize(this.getMelody(), stepsBefore, stepIndex, nextBeats);
+          var totalTicks = getTotalTicks16(nextSteps);
+          this.melodyCursorTick16 = clampCursorTick(this.melodyCursorTick16, totalTicks, this.melodyGrid);
+          if (!findNoteById(nextMelody, this.selectedMelodyNoteId)) {
+              this.selectedMelodyNoteId = null;
+          }
+          this.progression = __assign(__assign({}, this.progression), { steps: nextSteps, melody: nextMelody, isPreset: false });
+          this.status = 'Step ' + (stepIndex + 1) + ' duration: ' + nextBeats + 'b';
           this.emitStateOut(effects);
           this.emitSyncAndRedraw(effects);
           return effects;
       };
-      /** Moves a progression step left (-1) or right (+1). */
+      /** Nudges a step's duration by `deltaBeats` (clamped to `[0.25, 16]`) and syncs melody notes. */
+      M4lController.prototype.adjustStepBeats = function (stepIndex, deltaBeats) {
+          if (stepIndex < 0 ||
+              stepIndex >= this.progression.steps.length ||
+              typeof deltaBeats !== 'number' ||
+              !isFinite(deltaBeats)) {
+              return [];
+          }
+          var currentBeats = this.progression.steps[stepIndex].beats;
+          return this.setStepBeats(stepIndex, sanitizeStepBeats(currentBeats + deltaBeats));
+      };
+      /** Cycles a step's duration over `[1, 2, 4]` (or `QUICK_STEP_BEATS` when `quick === true`). */
+      M4lController.prototype.cycleStepBeats = function (stepIndex, quick) {
+          if (quick === void 0) { quick = false; }
+          if (stepIndex < 0 || stepIndex >= this.progression.steps.length) {
+              return [];
+          }
+          var updatedBeats = nextBeatCount(this.progression.steps[stepIndex].beats, quick);
+          return this.setStepBeats(stepIndex, updatedBeats);
+      };
+      /** Moves a progression step left (-1) or right (+1) and keeps melody aligned with chords. */
       M4lController.prototype.moveStep = function (stepIndex, direction) {
-          var steps = this.progression.steps;
+          var stepsBefore = this.progression.steps;
           var targetIndex = stepIndex + direction;
           if (stepIndex < 0 ||
-              stepIndex >= steps.length ||
+              stepIndex >= stepsBefore.length ||
               targetIndex < 0 ||
-              targetIndex >= steps.length) {
+              targetIndex >= stepsBefore.length) {
               return [];
           }
           var effects = [];
+          this.pushUndoSnapshot();
           var nextSteps = [];
-          for (var i = 0; i < steps.length; i++) {
-              nextSteps.push(cloneStep(steps[i]));
+          for (var i = 0; i < stepsBefore.length; i++) {
+              nextSteps.push(cloneStep(stepsBefore[i]));
           }
           var moved = nextSteps[stepIndex];
           nextSteps[stepIndex] = nextSteps[targetIndex];
           nextSteps[targetIndex] = moved;
+          var nextMelody = adjustMelodyForStepMove(this.getMelody(), stepsBefore, stepIndex, direction);
+          if (!findNoteById(nextMelody, this.selectedMelodyNoteId)) {
+              this.selectedMelodyNoteId = null;
+          }
           if (this.playingStepIndex === stepIndex) {
               this.playingStepIndex = targetIndex;
           }
           else if (this.playingStepIndex === targetIndex) {
               this.playingStepIndex = stepIndex;
           }
-          this.progression = __assign(__assign({}, this.progression), { steps: nextSteps, isPreset: false });
+          this.progression = __assign(__assign({}, this.progression), { steps: nextSteps, melody: nextMelody, isPreset: false });
           this.status = 'Moved step ' + (stepIndex + 1) + ' to ' + (targetIndex + 1);
           this.emitStateOut(effects);
           this.emitSyncAndRedraw(effects);
           return effects;
       };
-      /** Duplicates a progression step immediately after its current index. */
+      /** Duplicates a progression step immediately after its current index and duplicates its melody notes. */
       M4lController.prototype.duplicateStep = function (stepIndex) {
-          var steps = this.progression.steps;
-          if (stepIndex < 0 || stepIndex >= steps.length) {
+          var stepsBefore = this.progression.steps;
+          if (stepIndex < 0 || stepIndex >= stepsBefore.length) {
               return [];
           }
           var effects = [];
+          this.pushUndoSnapshot();
           var nextSteps = [];
-          for (var i = 0; i < steps.length; i++) {
-              nextSteps.push(cloneStep(steps[i]));
+          for (var i = 0; i < stepsBefore.length; i++) {
+              nextSteps.push(cloneStep(stepsBefore[i]));
               if (i === stepIndex) {
                   nextSteps.push({
                       id: this.nextStepId(),
-                      beats: steps[i].beats,
-                      targets: cloneTargets(steps[i].targets),
+                      beats: stepsBefore[i].beats,
+                      targets: cloneTargets(stepsBefore[i].targets),
                   });
               }
           }
+          var nextMelody = adjustMelodyForStepDuplicate(this.getMelody(), stepsBefore, stepIndex);
           if (this.playingStepIndex !== null && this.playingStepIndex > stepIndex) {
               this.playingStepIndex += 1;
           }
-          this.progression = __assign(__assign({}, this.progression), { steps: nextSteps, isPreset: false });
+          this.progression = __assign(__assign({}, this.progression), { steps: nextSteps, melody: nextMelody, isPreset: false });
           this.status = 'Duplicated step ' + (stepIndex + 1);
           this.emitStateOut(effects);
           this.emitSyncAndRedraw(effects);
           return effects;
       };
-      /** Removes a progression step and flushes held sequence notes if empty or removing active step. */
+      /** Removes a progression step, adjusts melody timeline, and flushes held notes if needed. */
       M4lController.prototype.removeStep = function (stepIndex) {
-          var steps = this.progression.steps;
-          if (stepIndex < 0 || stepIndex >= steps.length) {
+          var stepsBefore = this.progression.steps;
+          if (stepIndex < 0 || stepIndex >= stepsBefore.length) {
               return [];
           }
           var effects = [];
+          this.pushUndoSnapshot();
           var nextSteps = [];
-          for (var i = 0; i < steps.length; i++) {
+          for (var i = 0; i < stepsBefore.length; i++) {
               if (i !== stepIndex) {
-                  nextSteps.push(cloneStep(steps[i]));
+                  nextSteps.push(cloneStep(stepsBefore[i]));
               }
+          }
+          var nextMelody = adjustMelodyForStepRemove(this.getMelody(), stepsBefore, stepIndex);
+          var totalTicks = getTotalTicks16(nextSteps);
+          this.melodyCursorTick16 = clampCursorTick(this.melodyCursorTick16, totalTicks, this.melodyGrid);
+          if (!findNoteById(nextMelody, this.selectedMelodyNoteId)) {
+              this.selectedMelodyNoteId = null;
           }
           if (nextSteps.length === 0) {
               this.releasePool(this.sequenceCounts, effects);
+              this.releaseAllActiveMelody(effects);
               this.resetTransportCursors();
               if (this.standalonePlaying) {
                   this.standalonePlaying = false;
@@ -2329,17 +4334,19 @@ var __TonnetzUiBundle = (function (exports) {
                   this.playingStepIndex -= 1;
               }
           }
-          this.progression = __assign(__assign({}, this.progression), { steps: nextSteps, isPreset: false });
+          this.progression = __assign(__assign({}, this.progression), { steps: nextSteps, melody: nextMelody, isPreset: false });
           this.status = 'Removed step ' + (stepIndex + 1);
           this.emitStateOut(effects);
           this.emitSyncAndRedraw(effects);
           return effects;
       };
-      /** Clears all progression steps and flushes any held sequence notes. */
+      /** Clears all progression steps and melody notes, flushing any held playback notes. */
       M4lController.prototype.clearProgression = function () {
           var effects = [];
           var wasStandalone = this.standalonePlaying;
+          this.pushUndoSnapshot();
           this.releasePool(this.sequenceCounts, effects);
+          this.releaseAllActiveMelody(effects);
           this.standalonePlaying = false;
           this.resetTransportCursors();
           if (wasStandalone) {
@@ -2349,7 +4356,9 @@ var __TonnetzUiBundle = (function (exports) {
                   bpm: this.progression.bpm,
               });
           }
-          this.progression = __assign(__assign({}, this.progression), { steps: [], isPreset: false });
+          this.progression = __assign(__assign({}, this.progression), { steps: [], melody: [], isPreset: false });
+          this.melodyCursorTick16 = 0;
+          this.selectedMelodyNoteId = null;
           this.status = 'Cleared progression.';
           effects.push({ type: 'status', message: this.status });
           this.emitStateOut(effects);
@@ -2372,6 +4381,7 @@ var __TonnetzUiBundle = (function (exports) {
           var effects = [];
           var wasStandalone = this.standalonePlaying;
           this.releasePool(this.sequenceCounts, effects);
+          this.releaseAllActiveMelody(effects);
           this.standalonePlaying = false;
           this.resetTransportCursors();
           if (wasStandalone) {
@@ -2383,15 +4393,451 @@ var __TonnetzUiBundle = (function (exports) {
           }
           var preset = cloneProgressionData(STARTER_PRESETS[index]);
           preset.isPreset = true;
+          var nextTranspose = normalizeTranspose(typeof preset.transpose === 'number' ? preset.transpose : 0);
+          preset.transpose = nextTranspose;
           this.progression = preset;
+          this.lattice = buildTonnetzLattice(nextTranspose);
           this.presetIndex = index;
           this.shiftStagingActive = false;
+          this.melodyCursorTick16 = 0;
+          this.selectedMelodyNoteId = null;
+          this.undoStack = [];
+          this.redoStack = [];
           this.selection =
               preset.steps.length > 0 ? cloneTargets(preset.steps[0].targets) : [];
           this.status = 'Loaded "' + preset.name + '"';
           this.emitStateOut(effects);
           this.emitSyncAndRedraw(effects);
           return effects;
+      };
+      /** Sets key transposition (`0..11`), rebuilding the lattice centered at that key cleanly. */
+      M4lController.prototype.setTranspose = function (transpose) {
+          if (typeof transpose !== 'number' || !isFinite(transpose)) {
+              return [];
+          }
+          var nextTranspose = normalizeTranspose(transpose);
+          if (nextTranspose === this.getTranspose()) {
+              return [];
+          }
+          var effects = [];
+          this.pushUndoSnapshot();
+          this.progression = __assign(__assign({}, this.progression), { transpose: nextTranspose });
+          this.lattice = buildTonnetzLattice(nextTranspose);
+          this.status = 'Key: ' + PITCH_NAMES[nextTranspose];
+          this.emitStateOut(effects);
+          this.emitSyncAndRedraw(effects);
+          return effects;
+      };
+      /** Nudges key transposition by `delta` semitones (wrapping modulo 12). */
+      M4lController.prototype.nudgeTranspose = function (delta) {
+          if (typeof delta !== 'number' || !isFinite(delta)) {
+              return [];
+          }
+          return this.setTranspose(this.getTranspose() + Math.round(delta));
+      };
+      /** Undoes the last progression, transpose, or melody edit. */
+      M4lController.prototype.undo = function () {
+          if (this.undoStack.length === 0) {
+              return [];
+          }
+          var effects = [];
+          var target = this.undoStack.pop();
+          this.redoStack.push(this.captureHistorySnapshot());
+          if (this.redoStack.length > MAX_HISTORY_DEPTH) {
+              this.redoStack.shift();
+          }
+          this.applyHistorySnapshot(target, effects);
+          this.status = 'Undid edit';
+          this.emitStateOut(effects);
+          this.emitSyncAndRedraw(effects);
+          return effects;
+      };
+      /** Redoes the most recently undone edit. */
+      M4lController.prototype.redo = function () {
+          if (this.redoStack.length === 0) {
+              return [];
+          }
+          var effects = [];
+          var target = this.redoStack.pop();
+          this.undoStack.push(this.captureHistorySnapshot());
+          if (this.undoStack.length > MAX_HISTORY_DEPTH) {
+              this.undoStack.shift();
+          }
+          this.applyHistorySnapshot(target, effects);
+          this.status = 'Redid edit';
+          this.emitStateOut(effects);
+          this.emitSyncAndRedraw(effects);
+          return effects;
+      };
+      /** Sets lattice click entry mode (`'chords' | 'melody'`). */
+      M4lController.prototype.setEntryMode = function (entryMode) {
+          if (!isValidEntryMode(entryMode) || entryMode === this.entryMode) {
+              return [];
+          }
+          var effects = [];
+          this.entryMode = entryMode;
+          this.shiftStagingActive = false;
+          this.status = entryMode === 'melody' ? 'Lattice mode: Melody' : 'Lattice mode: Chords';
+          this.emitSyncAndRedraw(effects);
+          return effects;
+      };
+      /** Sets M4L view layout mode (`'lattice' | 'split' | 'melody'`). */
+      M4lController.prototype.setViewMode = function (viewMode) {
+          if (!isValidViewMode(viewMode) || viewMode === this.viewMode) {
+              return [];
+          }
+          var effects = [];
+          this.viewMode = viewMode;
+          this.status =
+              viewMode === 'split'
+                  ? 'View: Split (Lattice + Melody)'
+                  : viewMode === 'melody'
+                      ? 'View: Melody Roll'
+                      : 'View: Lattice';
+          this.emitSyncAndRedraw(effects);
+          return effects;
+      };
+      /** Sets Live Session clip export filter (`'all' | 'chords' | 'melody'`). */
+      M4lController.prototype.setClipTarget = function (clipTarget) {
+          if (!isValidClipTarget(clipTarget) || clipTarget === this.clipTarget) {
+              return [];
+          }
+          var effects = [];
+          this.clipTarget = clipTarget;
+          this.status =
+              clipTarget === 'all'
+                  ? 'Clip Target: All (Chords + Melody)'
+                  : clipTarget === 'chords'
+                      ? 'Clip Target: Chords'
+                      : 'Clip Target: Melody';
+          this.emitStateOut(effects);
+          this.emitSyncAndRedraw(effects);
+          return effects;
+      };
+      /** Cycles Live Session clip export target across `'all'`, `'chords'`, `'melody'`. */
+      M4lController.prototype.cycleClipTarget = function (direction) {
+          if (direction === void 0) { direction = 1; }
+          var currentIdx = 0;
+          for (var i = 0; i < CLIP_TARGETS$1.length; i++) {
+              if (CLIP_TARGETS$1[i] === this.clipTarget) {
+                  currentIdx = i;
+                  break;
+              }
+          }
+          var nextIdx = (currentIdx + direction + CLIP_TARGETS$1.length) % CLIP_TARGETS$1.length;
+          return this.setClipTarget(CLIP_TARGETS$1[nextIdx]);
+      };
+      /** Sets auto-melody generator style. */
+      M4lController.prototype.setMelodyStyle = function (style) {
+          if (!isValidMelodyStyle(style) || style === this.melodyStyle) {
+              return [];
+          }
+          var effects = [];
+          this.melodyStyle = style;
+          this.status = 'Melody style: ' + style;
+          this.emitSyncAndRedraw(effects);
+          return effects;
+      };
+      /** Cycles auto-melody generator style across all 4 styles. */
+      M4lController.prototype.cycleMelodyStyle = function (direction) {
+          if (direction === void 0) { direction = 1; }
+          var currentIdx = 0;
+          for (var i = 0; i < MELODY_STYLES$1.length; i++) {
+              if (MELODY_STYLES$1[i] === this.melodyStyle) {
+                  currentIdx = i;
+                  break;
+              }
+          }
+          var nextIdx = (currentIdx + direction + MELODY_STYLES$1.length) % MELODY_STYLES$1.length;
+          return this.setMelodyStyle(MELODY_STYLES$1[nextIdx]);
+      };
+      /** Sets Melody Roll quantization grid (`1 | 0.5 | 0.25` beats). */
+      M4lController.prototype.setMelodyGrid = function (grid) {
+          if (!isValidMelodyGrid(grid) || grid === this.melodyGrid) {
+              return [];
+          }
+          var effects = [];
+          this.melodyGrid = grid;
+          this.melodyCursorTick16 = clampCursorTick(this.melodyCursorTick16, getTotalTicks16(this.progression.steps), grid);
+          this.status = 'Melody grid: ' + (grid === 1 ? '1/4' : grid === 0.5 ? '1/8' : '1/16');
+          this.emitSyncAndRedraw(effects);
+          return effects;
+      };
+      /** Cycles Melody Roll quantization grid across `1/4`, `1/8`, `1/16`. */
+      M4lController.prototype.cycleMelodyGrid = function () {
+          var currentIdx = 1;
+          for (var i = 0; i < MELODY_GRIDS.length; i++) {
+              if (MELODY_GRIDS[i] === this.melodyGrid) {
+                  currentIdx = i;
+                  break;
+              }
+          }
+          var nextIdx = (currentIdx + 1) % MELODY_GRIDS.length;
+          return this.setMelodyGrid(MELODY_GRIDS[nextIdx]);
+      };
+      /** Sets Melody Roll register / vertex entry octave offset (`-1 | 0 | 1`). */
+      M4lController.prototype.setMelodyOctave = function (octave) {
+          if (typeof octave !== 'number' || !isFinite(octave)) {
+              return [];
+          }
+          var clamped = clampOctaveValue(octave);
+          if (clamped === this.melodyOctave) {
+              return [];
+          }
+          var effects = [];
+          this.melodyOctave = clamped;
+          this.status = 'Melody octave: ' + (clamped > 0 ? '+' + clamped : String(clamped));
+          this.emitSyncAndRedraw(effects);
+          return effects;
+      };
+      /** Shifts Melody Roll octave window by `-1` or `+1` octave. */
+      M4lController.prototype.shiftMelodyOctave = function (delta) {
+          return this.setMelodyOctave(this.melodyOctave + delta);
+      };
+      /** Sets the melody step-entry beat cursor safely inside `[0, totalBeats)`. */
+      M4lController.prototype.setMelodyCursorBeat = function (beat) {
+          if (typeof beat !== 'number' || !isFinite(beat)) {
+              return [];
+          }
+          var totalTicks = getTotalTicks16(this.progression.steps);
+          var nextTick = clampCursorTick(beatToTick16(beat), totalTicks, this.melodyGrid);
+          if (nextTick === this.melodyCursorTick16) {
+              return [];
+          }
+          var effects = [];
+          this.melodyCursorTick16 = nextTick;
+          this.emitSyncAndRedraw(effects);
+          return effects;
+      };
+      /** Selects or clears the active melody note ID for duration editing or deletion. */
+      M4lController.prototype.selectMelodyNote = function (noteId) {
+          var nextId = noteId && findNoteById(this.getMelody(), noteId) ? noteId : null;
+          if (nextId === this.selectedMelodyNoteId) {
+              return [];
+          }
+          var effects = [];
+          this.selectedMelodyNoteId = nextId;
+          this.emitSyncAndRedraw(effects);
+          return effects;
+      };
+      /** Toggles a Piano-Roll melody cell at `(startBeat, baseMidi)` and auditions newly added notes. */
+      M4lController.prototype.toggleMelodyCell = function (startBeat, midi, durationBeats) {
+          var effects = [];
+          var totalTicks = getTotalTicks16(this.progression.steps);
+          if (totalTicks <= 0) {
+              this.status = 'Add at least one chord step before adding melody notes.';
+              effects.push({ type: 'status', message: this.status });
+              effects.push({ type: 'redraw' });
+              return effects;
+          }
+          var totalBeats = tick16ToBeat(totalTicks);
+          var dur = typeof durationBeats === 'number' && isFinite(durationBeats) && durationBeats > 0
+              ? durationBeats
+              : this.melodyGrid;
+          var prevMelody = this.getMelody();
+          var nextMelody = toggleOrAddMelodyNote(prevMelody, startBeat, midi, dur, totalBeats);
+          if (areMelodiesEqual(prevMelody, nextMelody)) {
+              return [];
+          }
+          this.pushUndoSnapshot();
+          var targetTick = beatToTick16(Math.max(0, startBeat));
+          var safeMidi = clampMidiPitch(midi);
+          var matched = findNoteAtTickAndMidi(nextMelody, targetTick, safeMidi);
+          var nextSelectedId = matched
+              ? matched.id
+              : findNoteById(nextMelody, this.selectedMelodyNoteId)
+                  ? this.selectedMelodyNoteId
+                  : null;
+          this.progression = __assign(__assign({}, this.progression), { melody: nextMelody, isPreset: false });
+          this.selectedMelodyNoteId = nextSelectedId;
+          if (matched) {
+              var voicedPitch = voiceMelodyNote(matched.midi, this.getTranspose(), this.progression.octave);
+              this.status =
+                  'Melody ' + midiToNoteName(voicedPitch) + ' at ' + matched.startBeat + 'b';
+              this.triggerAuditionForMelodyPitch(voicedPitch, effects);
+          }
+          else {
+              this.status = 'Removed melody note';
+          }
+          this.emitStateOut(effects);
+          this.emitSyncAndRedraw(effects);
+          return effects;
+      };
+      /** Sets a melody note's duration in beats (`>= 0.25`, clamped to progression length). */
+      M4lController.prototype.setMelodyNoteDuration = function (noteId, durationBeats) {
+          var totalTicks = getTotalTicks16(this.progression.steps);
+          if (totalTicks <= 0 || !noteId || typeof durationBeats !== 'number' || !isFinite(durationBeats)) {
+              return [];
+          }
+          var prevMelody = this.getMelody();
+          var nextMelody = setMelodyNoteDuration(prevMelody, noteId, durationBeats, tick16ToBeat(totalTicks));
+          if (areMelodiesEqual(prevMelody, nextMelody)) {
+              return [];
+          }
+          var effects = [];
+          this.pushUndoSnapshot();
+          this.progression = __assign(__assign({}, this.progression), { melody: nextMelody, isPreset: false });
+          if (!findNoteById(nextMelody, this.selectedMelodyNoteId)) {
+              this.selectedMelodyNoteId = null;
+          }
+          this.status = 'Updated melody note duration';
+          this.emitStateOut(effects);
+          this.emitSyncAndRedraw(effects);
+          return effects;
+      };
+      /** Adjusts the selected (or specified) melody note's duration by `deltaBeats`. */
+      M4lController.prototype.adjustMelodyNoteDuration = function (deltaBeats, noteId) {
+          if (typeof deltaBeats !== 'number' || !isFinite(deltaBeats)) {
+              return [];
+          }
+          var target = findNoteById(this.getMelody(), noteId !== undefined ? noteId : this.selectedMelodyNoteId);
+          if (!target) {
+              return [];
+          }
+          var nextDur = Math.max(0.25, target.durationBeats + deltaBeats);
+          return this.setMelodyNoteDuration(target.id, nextDur);
+      };
+      /** Deletes the specified (or currently selected) melody note cleanly. */
+      M4lController.prototype.removeMelodyNote = function (noteId) {
+          var targetId = noteId !== undefined ? noteId : this.selectedMelodyNoteId;
+          if (!targetId) {
+              return [];
+          }
+          var totalTicks = getTotalTicks16(this.progression.steps);
+          var prevMelody = this.getMelody();
+          var nextMelody = removeMelodyNote(prevMelody, targetId, totalTicks > 0 ? tick16ToBeat(totalTicks) : undefined);
+          if (areMelodiesEqual(prevMelody, nextMelody)) {
+              return [];
+          }
+          var effects = [];
+          this.pushUndoSnapshot();
+          this.progression = __assign(__assign({}, this.progression), { melody: nextMelody, isPreset: false });
+          if (this.selectedMelodyNoteId === targetId) {
+              this.selectedMelodyNoteId = null;
+          }
+          this.status = 'Deleted melody note';
+          this.emitStateOut(effects);
+          this.emitSyncAndRedraw(effects);
+          return effects;
+      };
+      /** Advances the melody step-entry cursor forward by `beats` (default `melodyGrid`) without adding a note. */
+      M4lController.prototype.insertMelodyRest = function (beats) {
+          var effects = [];
+          var totalTicks = getTotalTicks16(this.progression.steps);
+          if (totalTicks <= 0) {
+              this.status = 'Add at least one chord step before inserting a melody rest.';
+              effects.push({ type: 'status', message: this.status });
+              effects.push({ type: 'redraw' });
+              return effects;
+          }
+          var stepBeats = typeof beats === 'number' && isFinite(beats) && beats > 0 ? beats : this.melodyGrid;
+          var stepTicks = Math.max(1, beatToTick16(stepBeats));
+          this.melodyCursorTick16 = advanceCursorTick(this.melodyCursorTick16, stepTicks, totalTicks);
+          this.status =
+              'Melody rest (+' +
+                  tick16ToBeat(stepTicks) +
+                  'b) → cursor ' +
+                  tick16ToBeat(this.melodyCursorTick16) +
+                  'b';
+          this.emitSyncAndRedraw(effects);
+          return effects;
+      };
+      /** Generates an editable chord-aligned melody using `style` (or active `melodyStyle`) and `seed`. */
+      M4lController.prototype.generateMelody = function (style, seed) {
+          var effects = [];
+          var totalTicks = getTotalTicks16(this.progression.steps);
+          if (totalTicks <= 0) {
+              this.status = 'Add at least one chord step before generating a melody.';
+              effects.push({ type: 'status', message: this.status });
+              effects.push({ type: 'redraw' });
+              return effects;
+          }
+          var effectiveStyle = isValidMelodyStyle(style) ? style : this.melodyStyle;
+          var effectiveSeed = typeof seed === 'number' && isFinite(seed) ? Math.floor(seed) : this.melodySeed + 1;
+          this.pushUndoSnapshot();
+          var generated = generateMelodyForProgression(this.progression, effectiveStyle, effectiveSeed);
+          this.melodyStyle = effectiveStyle;
+          this.melodySeed = effectiveSeed;
+          this.selectedMelodyNoteId = null;
+          this.progression = __assign(__assign({}, this.progression), { melody: generated, isPreset: false });
+          this.status =
+              'Generated ' + effectiveStyle + ' melody (' + generated.length + ' notes)';
+          this.emitStateOut(effects);
+          this.emitSyncAndRedraw(effects);
+          return effects;
+      };
+      /** Clears all melody notes and flushes any held playback melody notes. */
+      M4lController.prototype.clearMelody = function () {
+          var effects = [];
+          this.releaseAllActiveMelody(effects);
+          var hasMelody = this.getMelody().length > 0;
+          if (!hasMelody && this.selectedMelodyNoteId === null && this.melodyCursorTick16 === 0) {
+              return effects;
+          }
+          if (hasMelody) {
+              this.pushUndoSnapshot();
+              this.progression = __assign(__assign({}, this.progression), { melody: [], isPreset: false });
+              this.melodyCursorTick16 = 0;
+              this.selectedMelodyNoteId = null;
+              this.status = 'Cleared melody.';
+              this.emitStateOut(effects);
+              this.emitSyncAndRedraw(effects);
+              return effects;
+          }
+          this.melodyCursorTick16 = 0;
+          this.selectedMelodyNoteId = null;
+          this.emitSyncAndRedraw(effects);
+          return effects;
+      };
+      /** Sets chord playback mute state, immediately flushing held chord notes when muting. */
+      M4lController.prototype.setChordsMuted = function (muted) {
+          var nextMuted = Boolean(muted);
+          if (nextMuted === this.chordsMuted) {
+              return [];
+          }
+          var effects = [];
+          this.chordsMuted = nextMuted;
+          if (nextMuted) {
+              this.releasePool(this.sequenceCounts, effects);
+          }
+          else if (this.playingStepIndex !== null &&
+              this.playingStepIndex >= 0 &&
+              this.playingStepIndex < this.progression.steps.length &&
+              (this.transportSync ? this.livePlaying : this.standalonePlaying)) {
+              var step = this.progression.steps[this.playingStepIndex];
+              var pitches = computeVoicedPitches(step.targets, this.progression.octave, this.getTranspose());
+              if (pitches.length > 0) {
+                  this.addPoolNotes(this.sequenceCounts, pitches, this.velocity, effects);
+              }
+          }
+          this.status = nextMuted ? 'Chords muted' : 'Chords active';
+          this.emitStateOut(effects);
+          this.emitSyncAndRedraw(effects);
+          return effects;
+      };
+      /** Toggles chord playback mute state. */
+      M4lController.prototype.toggleChordsMuted = function () {
+          return this.setChordsMuted(!this.chordsMuted);
+      };
+      /** Sets melody playback/audition mute state, immediately flushing held melody notes when muting. */
+      M4lController.prototype.setMelodyMuted = function (muted) {
+          var nextMuted = Boolean(muted);
+          if (nextMuted === this.melodyMuted) {
+              return [];
+          }
+          var effects = [];
+          this.melodyMuted = nextMuted;
+          if (nextMuted) {
+              this.releaseAllActiveMelody(effects);
+          }
+          this.status = nextMuted ? 'Melody muted' : 'Melody active';
+          this.emitStateOut(effects);
+          this.emitSyncAndRedraw(effects);
+          return effects;
+      };
+      /** Toggles melody playback/audition mute state. */
+      M4lController.prototype.toggleMelodyMuted = function () {
+          return this.setMelodyMuted(!this.melodyMuted);
       };
       /** Updates MIDI velocity (clamped 1..127). */
       M4lController.prototype.setVelocity = function (velocity) {
@@ -2485,7 +4931,7 @@ var __TonnetzUiBundle = (function (exports) {
       };
       /**
        * Enables or disables Ableton Live transport synchronization.
-       * Flushes any held sequence notes immediately when switching transport modes.
+       * Flushes any held sequence & melody notes immediately when switching transport modes.
        */
       M4lController.prototype.setTransportSync = function (enabled) {
           var nextSync = Boolean(enabled);
@@ -2495,6 +4941,7 @@ var __TonnetzUiBundle = (function (exports) {
           var effects = [];
           var wasStandalone = this.standalonePlaying;
           this.releasePool(this.sequenceCounts, effects);
+          this.releaseAllActiveMelody(effects);
           this.livePlaying = false;
           this.standalonePlaying = false;
           this.resetTransportCursors();
@@ -2528,6 +4975,7 @@ var __TonnetzUiBundle = (function (exports) {
           if (!nextPlaying) {
               this.livePlaying = false;
               this.releasePool(this.sequenceCounts, effects);
+              this.releaseAllActiveMelody(effects);
               this.resetTransportCursors();
               this.emitSyncAndRedraw(effects);
               return effects;
@@ -2535,6 +4983,19 @@ var __TonnetzUiBundle = (function (exports) {
           this.livePlaying = true;
           this.resetTransportCursors();
           this.emitSyncAndRedraw(effects);
+          return effects;
+      };
+      /** Receives Ableton Live integer 16th-note (`tick16`) updates when transportSync is enabled. */
+      M4lController.prototype.onLiveTick16 = function (tick16) {
+          if (!this.transportSync || !this.livePlaying) {
+              return [];
+          }
+          if (typeof tick16 !== 'number' || !isFinite(tick16) || tick16 < 0) {
+              return [];
+          }
+          var safeTick16 = Math.floor(tick16 + 1e-9);
+          var effects = [];
+          this.advanceTransportToTick16(safeTick16, effects, false);
           return effects;
       };
       /** Receives Ableton Live PPQ beat updates when transportSync is enabled. */
@@ -2545,8 +5006,9 @@ var __TonnetzUiBundle = (function (exports) {
           if (typeof beat !== 'number' || !isFinite(beat) || beat < 0) {
               return [];
           }
+          var tick16 = Math.floor(beat * TICKS_PER_BEAT_16 + 1e-9);
           var effects = [];
-          this.advanceSequenceToBeat(beat, effects, false);
+          this.advanceTransportToTick16(tick16, effects, false);
           return effects;
       };
       /** Toggles standalone progression playback (when transportSync is disabled). */
@@ -2561,6 +5023,7 @@ var __TonnetzUiBundle = (function (exports) {
           if (this.standalonePlaying) {
               this.standalonePlaying = false;
               this.releasePool(this.sequenceCounts, effects);
+              this.releaseAllActiveMelody(effects);
               this.resetTransportCursors();
               effects.push({
                   type: 'standalone_transport',
@@ -2571,7 +5034,7 @@ var __TonnetzUiBundle = (function (exports) {
               this.emitSyncAndRedraw(effects);
               return effects;
           }
-          if (this.progression.steps.length === 0 || getTotalBeats(this.progression.steps) <= 0) {
+          if (this.progression.steps.length === 0 || getTotalTicks16(this.progression.steps) <= 0) {
               this.status = 'Add at least one chord step before playing.';
               effects.push({ type: 'status', message: this.status });
               effects.push({ type: 'redraw' });
@@ -2588,24 +5051,32 @@ var __TonnetzUiBundle = (function (exports) {
           this.emitSyncAndRedraw(effects);
           return effects;
       };
-      /** Advances standalone playback by one local beat tick (default 1 quarter-note beat). */
-      M4lController.prototype.onLocalBeatTick = function (beatsPerTick) {
-          if (beatsPerTick === void 0) { beatsPerTick = 1; }
+      /** Advances standalone playback by `ticks` 16th-note ticks (default 1 tick = 0.25 beats). */
+      M4lController.prototype.onLocalTick16 = function (ticks) {
+          if (ticks === void 0) { ticks = 1; }
           if (this.transportSync || !this.standalonePlaying) {
               return [];
           }
-          var stepBeats = typeof beatsPerTick === 'number' && isFinite(beatsPerTick) && beatsPerTick > 0
-              ? beatsPerTick
+          var stepTicks = typeof ticks === 'number' && isFinite(ticks) && ticks >= 1
+              ? Math.round(ticks)
               : 1;
           var effects = [];
-          var currentBeat = this.localBeat;
-          var stillActive = this.advanceSequenceToBeat(currentBeat, effects, true);
+          var currentTick = this.localTick16;
+          var stillActive = this.advanceTransportToTick16(currentTick, effects, true);
           if (stillActive) {
-              this.localBeat = currentBeat + stepBeats;
+              this.localTick16 = currentTick + stepTicks;
           }
           return effects;
       };
-      /** Releases every open MIDI pitch across both pools and triggers Max [flush]. */
+      /** Advances standalone playback by `beatsPerTick` quarter-note beats (default 1 beat = 4 ticks). */
+      M4lController.prototype.onLocalBeatTick = function (beatsPerTick) {
+          if (beatsPerTick === void 0) { beatsPerTick = 1; }
+          var stepTicks = typeof beatsPerTick === 'number' && isFinite(beatsPerTick) && beatsPerTick > 0
+              ? Math.max(1, beatToTick16(beatsPerTick))
+              : TICKS_PER_BEAT_16;
+          return this.onLocalTick16(stepTicks);
+      };
+      /** Releases every open MIDI pitch across all 3 pools and triggers Max [flush]. */
       M4lController.prototype.panic = function () {
           var effects = [];
           var openPitches = this.getHeldPitches();
@@ -2614,6 +5085,8 @@ var __TonnetzUiBundle = (function (exports) {
           }
           this.auditionCounts = {};
           this.sequenceCounts = {};
+          this.melodyCounts = {};
+          this.activeMelodyInstances = [];
           var wasStandalone = this.standalonePlaying;
           this.livePlaying = false;
           this.standalonePlaying = false;
@@ -2631,19 +5104,54 @@ var __TonnetzUiBundle = (function (exports) {
           this.emitSyncAndRedraw(effects);
           return effects;
       };
-      /** Emits a Live Object Model clip creation payload or an actionable status notice if empty. */
+      /** Emits a Live Object Model clip creation payload filtered by `clipTarget` (`all | chords | melody`). */
       M4lController.prototype.triggerCreateClip = function () {
           var effects = [];
           var totalBeats = getTotalBeats(this.progression.steps);
-          var notes = buildProgressionNoteEvents(this.progression.steps, this.progression.octave, this.velocity);
-          if (this.progression.steps.length === 0 || totalBeats <= 0 || notes.length === 0) {
+          if (this.progression.steps.length === 0 || totalBeats <= 0) {
+              this.status = 'Add at least one chord step before creating a MIDI clip.';
+              effects.push({ type: 'status', message: this.status });
+              effects.push({ type: 'redraw' });
+              return effects;
+          }
+          var transpose = this.getTranspose();
+          var chordNotes = this.clipTarget === 'melody'
+              ? []
+              : buildProgressionNoteEvents(this.progression.steps, this.progression.octave, this.velocity, transpose);
+          var melodyNotes = this.clipTarget === 'chords'
+              ? []
+              : buildMelodyNoteEvents(this.getMelody(), totalBeats, this.progression.octave, this.velocity, transpose);
+          if (this.clipTarget === 'melody' && melodyNotes.length === 0) {
+              this.status = 'Add or generate melody notes before creating a Melody clip.';
+              effects.push({ type: 'status', message: this.status });
+              effects.push({ type: 'redraw' });
+              return effects;
+          }
+          var notes = [];
+          for (var i = 0; i < chordNotes.length; i++) {
+              notes.push(chordNotes[i]);
+          }
+          for (var i = 0; i < melodyNotes.length; i++) {
+              notes.push(melodyNotes[i]);
+          }
+          notes.sort(function compareClipEvents(a, b) {
+              if (a.startBeat !== b.startBeat)
+                  return a.startBeat - b.startBeat;
+              return a.pitch - b.pitch;
+          });
+          if (notes.length === 0) {
               this.status = 'Add at least one chord step before creating a MIDI clip.';
               effects.push({ type: 'status', message: this.status });
               effects.push({ type: 'redraw' });
               return effects;
           }
           var trimmedName = this.progression.name.trim();
-          var clipName = trimmedName.length > 0 ? trimmedName : 'Tonnetz Progression';
+          var baseName = trimmedName.length > 0 ? trimmedName : 'Tonnetz Progression';
+          var clipName = this.clipTarget === 'melody'
+              ? baseName + ' (Melody)'
+              : this.clipTarget === 'chords'
+                  ? baseName + ' (Chords)'
+                  : baseName;
           this.status = 'Creating MIDI clip "' + clipName + '" (' + totalBeats + 'b)...';
           effects.push({
               type: 'create_clip_payload',
@@ -2651,6 +5159,7 @@ var __TonnetzUiBundle = (function (exports) {
                   clipName: clipName,
                   totalBeats: totalBeats,
                   notes: notes,
+                  clipTarget: this.clipTarget,
               },
           });
           effects.push({ type: 'status', message: this.status });
@@ -2658,7 +5167,7 @@ var __TonnetzUiBundle = (function (exports) {
           return effects;
       };
       /**
-       * Restores device state from a Max [pattr] Base64URL blob without emitting state_out back.
+       * Restores device state from a Max [pattr] Base64URL blob (v1 or v2) without emitting state_out back.
        * Rejects malformed blobs cleanly while leaving existing progression state untouched.
        */
       M4lController.prototype.restoreSerializedState = function (encoded) {
@@ -2674,6 +5183,7 @@ var __TonnetzUiBundle = (function (exports) {
           var wasStandalone = this.standalonePlaying;
           this.releasePool(this.auditionCounts, effects);
           this.releasePool(this.sequenceCounts, effects);
+          this.releaseAllActiveMelody(effects);
           this.livePlaying = false;
           this.standalonePlaying = false;
           this.resetTransportCursors();
@@ -2686,9 +5196,20 @@ var __TonnetzUiBundle = (function (exports) {
               });
           }
           this.progression = cloneProgressionData(decoded.state.progression);
+          var nextTranspose = this.getTranspose();
+          this.lattice = buildTonnetzLattice(nextTranspose);
           this.velocity = decoded.state.velocity;
           this.loop = decoded.state.loop;
           this.transportSync = decoded.state.transportSync;
+          this.clipTarget = isValidClipTarget(decoded.state.clipTarget)
+              ? decoded.state.clipTarget
+              : 'all';
+          this.chordsMuted = Boolean(decoded.state.chordsMuted);
+          this.melodyMuted = Boolean(decoded.state.melodyMuted);
+          this.melodyCursorTick16 = 0;
+          this.selectedMelodyNoteId = null;
+          this.undoStack = [];
+          this.redoStack = [];
           this.presetIndex = this.progression.isPreset
               ? findPresetIndexById(this.progression.id)
               : -1;
@@ -2744,27 +5265,93 @@ var __TonnetzUiBundle = (function (exports) {
               case 'select_step':
                   return this.selectStep(action.stepIndex);
               case 'cycle_step_beats':
-                  return this.cycleStepBeats(action.stepIndex);
+                  return this.cycleStepBeats(action.stepIndex, Boolean(action.quick));
+              case 'adjust_step_beats':
+                  return this.adjustStepBeats(action.stepIndex, action.delta);
+              case 'set_step_beats':
+                  return this.setStepBeats(action.stepIndex, action.beats);
               case 'move_step':
                   return this.moveStep(action.stepIndex, action.direction);
               case 'duplicate_step':
                   return this.duplicateStep(action.stepIndex);
               case 'remove_step':
                   return this.removeStep(action.stepIndex);
+              case 'set_transpose':
+                  return this.setTranspose(action.transpose);
+              case 'cycle_transpose':
+                  return this.nudgeTranspose(action.direction !== undefined ? action.direction : 1);
+              case 'set_entry_mode':
+                  return this.setEntryMode(action.entryMode);
+              case 'set_view_mode':
+                  return this.setViewMode(action.viewMode);
+              case 'cycle_melody_style':
+                  return this.cycleMelodyStyle(action.direction !== undefined ? action.direction : 1);
+              case 'set_melody_grid':
+                  return this.setMelodyGrid(action.grid);
+              case 'cycle_melody_grid':
+                  return this.cycleMelodyGrid();
+              case 'shift_melody_octave':
+                  return this.shiftMelodyOctave(action.delta);
+              case 'generate_melody':
+                  return this.generateMelody(action.style);
+              case 'clear_melody':
+                  return this.clearMelody();
+              case 'insert_melody_rest':
+                  return this.insertMelodyRest(action.beats);
+              case 'toggle_melody_cell':
+                  return this.toggleMelodyCell(action.startBeat, action.midi);
+              case 'set_melody_duration':
+                  if (action.durationBeats !== undefined) {
+                      var targetId = action.noteId !== undefined ? action.noteId : this.selectedMelodyNoteId;
+                      return targetId ? this.setMelodyNoteDuration(targetId, action.durationBeats) : [];
+                  }
+                  if (action.delta !== undefined) {
+                      return this.adjustMelodyNoteDuration(action.delta, action.noteId);
+                  }
+                  return [];
+              case 'remove_melody_note':
+                  return this.removeMelodyNote(action.noteId);
+              case 'toggle_mute_chords':
+                  return this.toggleChordsMuted();
+              case 'toggle_mute_melody':
+                  return this.toggleMelodyMuted();
+              case 'cycle_clip_target':
+                  return this.cycleClipTarget(action.direction !== undefined ? action.direction : 1);
+              case 'set_clip_target':
+                  return this.setClipTarget(action.clipTarget);
+              case 'undo':
+                  return this.undo();
+              case 'redo':
+                  return this.redo();
           }
       };
-      /** Routes a pointer click or double-click across UI button regions first, then the lattice. */
-      M4lController.prototype.handleCanvasClick = function (x, y, transform, regions, isDoubleClick) {
+      /**
+       * Routes a pointer click or double-click across UI button regions first, then
+       * optional Melody Roll grid cells, then the Tonnetz lattice (when visible).
+       */
+      M4lController.prototype.handleCanvasClick = function (x, y, transform, regions, isDoubleClick, melodyGrid) {
           if (isDoubleClick === void 0) { isDoubleClick = false; }
           if (!isDoubleClick) {
               var regionHit = findHitRegion(x, y, regions);
               if (regionHit) {
                   return this.dispatchUiAction(regionHit.action);
               }
+              if (melodyGrid) {
+                  var cellHit = hitTestMelodyCell(x, y, melodyGrid);
+                  if (cellHit) {
+                      return this.toggleMelodyCell(cellHit.startBeat, cellHit.midi);
+                  }
+              }
+          }
+          if (this.viewMode === 'melody') {
+              return [];
           }
           var latticeHit = hitTestLattice(x, y, this.lattice, transform);
           if (!latticeHit) {
               return [];
+          }
+          if (this.entryMode === 'melody') {
+              return this.clickLatticeTarget(latticeHit);
           }
           if (isDoubleClick && !this.shiftHeld) {
               return this.quickAddTarget(latticeHit);
@@ -2781,12 +5368,19 @@ var __TonnetzUiBundle = (function (exports) {
   var STRIP_CARD_GAP = 6;
   var STRIP_MIN_CARD_WIDTH = 86;
   var STRIP_MAX_CARD_WIDTH = 168;
+  var ACCIDENTAL_PCS = [1, 3, 6, 8, 10];
   var COLORS = {
       bg: [14 / 255, 17 / 255, 24 / 255, 1],
       surface: [22 / 255, 27 / 255, 38 / 255, 1],
       surfaceElevated: [30 / 255, 37 / 255, 54 / 255, 1],
       plotBg: [16 / 255, 20 / 255, 31 / 255, 1],
       border: [43 / 255, 53 / 255, 77 / 255, 1],
+      gridLine: [34 / 255, 43 / 255, 64 / 255, 0.9],
+      stepGridLine: [68 / 255, 84 / 255, 118 / 255, 0.95],
+      blackKeyRow: [12 / 255, 15 / 255, 24 / 255, 1],
+      whiteKeyRow: [19 / 255, 24 / 255, 36 / 255, 1],
+      chordToneCell: [26 / 255, 47 / 255, 76 / 255, 0.85],
+      chordRootCell: [35 / 255, 72 / 255, 108 / 255, 0.92],
       text: [238 / 255, 242 / 255, 255 / 255, 1],
       textMuted: [152 / 255, 164 / 255, 194 / 255, 1],
       majorFill: [27 / 255, 40 / 255, 66 / 255, 1],
@@ -2798,10 +5392,14 @@ var __TonnetzUiBundle = (function (exports) {
       playingFill: [245 / 255, 158 / 255, 11 / 255, 1],
       playingStroke: [253 / 255, 230 / 255, 138 / 255, 1],
       playingText: [17 / 255, 24 / 255, 39 / 255, 1],
+      playingTint: [48 / 255, 36 / 255, 16 / 255, 1],
       goldStroke: [253 / 255, 230 / 255, 138 / 255, 1],
       accent: [56 / 255, 189 / 255, 248 / 255, 1],
       accentBg: [30 / 255, 58 / 255, 95 / 255, 1],
       accentText: [186 / 255, 230 / 255, 253 / 255, 1],
+      noteBarFill: [56 / 255, 189 / 255, 248 / 255, 0.94],
+      noteBarText: [12 / 255, 19 / 255, 32 / 255, 1],
+      noteBarMutedFill: [71 / 255, 85 / 255, 105 / 255, 0.88],
       primaryBtn: [37 / 255, 99 / 255, 235 / 255, 1],
       primaryStroke: [59 / 255, 130 / 255, 246 / 255, 1],
       playBtn: [22 / 255, 101 / 255, 52 / 255, 1],
@@ -2810,6 +5408,9 @@ var __TonnetzUiBundle = (function (exports) {
       dangerStroke: [239 / 255, 68 / 255, 68 / 255, 1],
       dangerBtn: [69 / 255, 20 / 255, 27 / 255, 1],
       dangerText: [254 / 255, 202 / 255, 202 / 255, 1],
+      muteFill: [120 / 255, 53 / 255, 15 / 255, 1],
+      muteStroke: [245 / 255, 158 / 255, 11 / 255, 1],
+      muteText: [254 / 255, 243 / 255, 199 / 255, 1],
       clipBtn: [3 / 255, 105 / 255, 161 / 255, 1],
       nodeFill: [20 / 255, 25 / 255, 37 / 255, 1],
       nodeStroke: [75 / 255, 92 / 255, 130 / 255, 1],
@@ -2855,6 +5456,48 @@ var __TonnetzUiBundle = (function (exports) {
       }
       return clampStepScrollOffset(nextOffset, stepCount, maxVisible);
   }
+  function isAccidentalPc(pc) {
+      for (var i = 0; i < ACCIDENTAL_PCS.length; i++) {
+          if (ACCIDENTAL_PCS[i] === pc) {
+              return true;
+          }
+      }
+      return false;
+  }
+  function containsNumber(list, value) {
+      for (var i = 0; i < list.length; i++) {
+          if (list[i] === value) {
+              return true;
+          }
+      }
+      return false;
+  }
+  function formatGridLabel(grid) {
+      if (grid === 1)
+          return '1/4';
+      if (grid === 0.25)
+          return '1/16';
+      return '1/8';
+  }
+  function formatStyleLabel(style) {
+      if (style === 'arpeggio')
+          return 'Arp';
+      if (style === 'syncopated')
+          return 'Syncop';
+      if (style === 'counterline')
+          return 'Counter';
+      return 'Lyrical';
+  }
+  function findSelectedNote(melody, selectedId) {
+      if (!selectedId)
+          return null;
+      for (var i = 0; i < melody.length; i++) {
+          if (melody[i].id === selectedId) {
+              return melody[i];
+          }
+      }
+      return null;
+  }
   function setColor(mg, rgba) {
       mg.set_source_rgba(rgba[0], rgba[1], rgba[2], rgba[3]);
   }
@@ -2872,6 +5515,15 @@ var __TonnetzUiBundle = (function (exports) {
       else {
           mg.fill();
       }
+  }
+  function drawStrokeLine(mg, x1, y1, x2, y2, stroke, lineWidth) {
+      if (lineWidth === void 0) { lineWidth = 1; }
+      mg.new_path();
+      mg.move_to(x1, y1);
+      mg.line_to(x2, y2);
+      setColor(mg, stroke);
+      mg.set_line_width(lineWidth);
+      mg.stroke();
   }
   function measureText(mg, text) {
       var measured = mg.text_measure(text);
@@ -2944,21 +5596,30 @@ var __TonnetzUiBundle = (function (exports) {
       mg.move_to(x, ty);
       mg.show_text(fitted);
   }
-  function layoutRightAlignedRow(specs, rowY, rowH, safeWidth, marginX, btnGap, regionsOut) {
-      var maxRowWidth = Math.max(40, safeWidth - marginX * 2);
+  function computeScaledRowMetrics(specs, maxRowWidth, btnGap) {
       var totalWidths = 0;
       for (var i = 0; i < specs.length; i++) {
           totalWidths += specs[i].width;
       }
-      var naturalTotal = totalWidths + Math.max(0, specs.length - 1) * btnGap;
-      var effectiveGap = naturalTotal > maxRowWidth ? 3 : btnGap;
-      var availableWidths = Math.max(specs.length * 16, maxRowWidth - Math.max(0, specs.length - 1) * effectiveGap);
+      var gapCount = Math.max(0, specs.length - 1);
+      var naturalTotal = totalWidths + gapCount * btnGap;
+      var effectiveGap = naturalTotal > maxRowWidth ? (maxRowWidth < 320 ? 1 : 2) : btnGap;
+      var availableWidths = Math.max(specs.length * 10, maxRowWidth - gapCount * effectiveGap);
       var scale = totalWidths > availableWidths ? availableWidths / totalWidths : 1;
+      var widths = [];
+      for (var i = 0; i < specs.length; i++) {
+          widths.push(scale < 1 ? Math.max(10, Math.floor(specs[i].width * scale)) : specs[i].width);
+      }
+      return { widths: widths, gap: effectiveGap };
+  }
+  function layoutRightAlignedRow(specs, rowY, rowH, safeWidth, marginX, btnGap, minLeftReserved, regionsOut) {
+      var maxRowWidth = Math.max(40, safeWidth - marginX * 2 - minLeftReserved);
+      var _a = computeScaledRowMetrics(specs, maxRowWidth, btnGap), widths = _a.widths, gap = _a.gap;
       var buttons = [];
       var cursorRight = safeWidth - marginX;
       for (var i = specs.length - 1; i >= 0; i--) {
           var spec = specs[i];
-          var width = scale < 1 ? Math.max(16, Math.floor(spec.width * scale)) : spec.width;
+          var width = widths[i];
           var x = cursorRight - width;
           var region = {
               id: spec.id,
@@ -2976,39 +5637,131 @@ var __TonnetzUiBundle = (function (exports) {
               stroke: spec.stroke,
               textColor: spec.textColor,
           });
-          cursorRight = x - effectiveGap;
+          cursorRight = x - gap;
       }
       for (var i = 0; i < buttons.length; i++) {
           regionsOut.push(buttons[i].region);
       }
       return { buttons: buttons, leftEdge: cursorRight };
   }
-  function buildLayout(viewState, width, height, lattice, scrollOffset) {
-      var safeSize = sanitizeCanvasSize(width, height);
-      var safeWidth = safeSize.width;
-      var safeHeight = safeSize.height;
-      var transform = computeViewportTransform(lattice, safeWidth, safeHeight, DEFAULT_M4L_LAYOUT);
-      var marginX = STRIP_MARGIN_X;
-      var btnGap = 6;
-      var regions = [];
-      // Header Row 1 buttons (right-aligned)
+  function layoutLeftAlignedRow(specs, startX, rowY, rowH, maxRowWidth, btnGap, regionsOut) {
+      var _a = computeScaledRowMetrics(specs, Math.max(40, maxRowWidth), btnGap), widths = _a.widths, gap = _a.gap;
+      var buttons = [];
+      var cursorX = startX;
+      for (var i = 0; i < specs.length; i++) {
+          var spec = specs[i];
+          var width = widths[i];
+          var region = {
+              id: spec.id,
+              x: cursorX,
+              y: rowY,
+              width: width,
+              height: rowH,
+              action: spec.action,
+              label: spec.label,
+          };
+          buttons.push({
+              region: region,
+              displayText: spec.displayText,
+              fill: spec.fill,
+              stroke: spec.stroke,
+              textColor: spec.textColor,
+          });
+          regionsOut.push(region);
+          cursorX += width + gap;
+      }
+      return { buttons: buttons, rightEdge: cursorX };
+  }
+  function buildHeaderLayout(viewState, safeWidth, marginX, regions) {
+      var minLeftReserved = safeWidth >= 600 ? 80 : safeWidth >= 400 ? 44 : 24;
+      var keyActive = viewState.transpose !== 0;
       var row1Specs = [
           {
-              id: 'btn-add',
-              label: 'Add',
-              displayText: 'Add',
-              width: 48,
-              action: { kind: 'add_chord' },
-              fill: viewState.selection.length > 0 ? COLORS.primaryBtn : COLORS.surfaceElevated,
-              stroke: viewState.selection.length > 0 ? COLORS.primaryStroke : COLORS.border,
-              textColor: viewState.selection.length > 0 ? COLORS.white : COLORS.textMuted,
+              id: 'btn-key-prev',
+              label: '<',
+              displayText: '<',
+              width: 18,
+              action: { kind: 'cycle_transpose', direction: -1 },
+              fill: COLORS.surfaceElevated,
+              stroke: COLORS.border,
+              textColor: COLORS.text,
           },
           {
-              id: 'btn-audition',
-              label: 'Audition',
-              displayText: 'Audition',
-              width: 74,
-              action: { kind: 'audition' },
+              id: 'btn-key-cycle',
+              label: 'Key ' + viewState.keyName,
+              displayText: 'Key ' + viewState.keyName,
+              width: 48,
+              action: { kind: 'cycle_transpose', direction: 1 },
+              fill: keyActive ? COLORS.accentBg : COLORS.surfaceElevated,
+              stroke: keyActive ? COLORS.accent : COLORS.border,
+              textColor: keyActive ? COLORS.accentText : COLORS.text,
+          },
+          {
+              id: 'btn-key-next',
+              label: '>',
+              displayText: '>',
+              width: 18,
+              action: { kind: 'cycle_transpose', direction: 1 },
+              fill: COLORS.surfaceElevated,
+              stroke: COLORS.border,
+              textColor: COLORS.text,
+          },
+          {
+              id: 'btn-view-lattice',
+              label: 'Lat',
+              displayText: 'Lat',
+              width: 28,
+              action: { kind: 'set_view_mode', viewMode: 'lattice' },
+              fill: viewState.viewMode === 'lattice' ? COLORS.accentBg : COLORS.surfaceElevated,
+              stroke: viewState.viewMode === 'lattice' ? COLORS.accent : COLORS.border,
+              textColor: viewState.viewMode === 'lattice' ? COLORS.accentText : COLORS.textMuted,
+          },
+          {
+              id: 'btn-view-split',
+              label: 'Split',
+              displayText: 'Split',
+              width: 38,
+              action: { kind: 'set_view_mode', viewMode: 'split' },
+              fill: viewState.viewMode === 'split' ? COLORS.accentBg : COLORS.surfaceElevated,
+              stroke: viewState.viewMode === 'split' ? COLORS.accent : COLORS.border,
+              textColor: viewState.viewMode === 'split' ? COLORS.accentText : COLORS.textMuted,
+          },
+          {
+              id: 'btn-view-melody',
+              label: 'Mel',
+              displayText: 'Mel',
+              width: 28,
+              action: { kind: 'set_view_mode', viewMode: 'melody' },
+              fill: viewState.viewMode === 'melody' ? COLORS.accentBg : COLORS.surfaceElevated,
+              stroke: viewState.viewMode === 'melody' ? COLORS.accent : COLORS.border,
+              textColor: viewState.viewMode === 'melody' ? COLORS.accentText : COLORS.textMuted,
+          },
+          {
+              id: 'btn-undo',
+              label: 'Undo',
+              displayText: 'Undo',
+              width: 36,
+              action: { kind: 'undo' },
+              fill: COLORS.surfaceElevated,
+              stroke: COLORS.border,
+              textColor: viewState.canUndo ? COLORS.text : COLORS.disabledText,
+          },
+          {
+              id: 'btn-redo',
+              label: 'Redo',
+              displayText: 'Redo',
+              width: 36,
+              action: { kind: 'redo' },
+              fill: COLORS.surfaceElevated,
+              stroke: COLORS.border,
+              textColor: viewState.canRedo ? COLORS.text : COLORS.disabledText,
+          },
+          {
+              id: 'btn-preset',
+              label: 'Preset',
+              displayText: 'Preset ▸',
+              width: 62,
+              action: { kind: 'cycle_preset', direction: 1 },
               fill: COLORS.surfaceElevated,
               stroke: COLORS.border,
               textColor: COLORS.text,
@@ -3017,33 +5770,91 @@ var __TonnetzUiBundle = (function (exports) {
               id: 'btn-clear',
               label: 'Clear',
               displayText: 'Clear',
-              width: 54,
+              width: 42,
               action: { kind: 'clear_selection' },
               fill: COLORS.surfaceElevated,
               stroke: COLORS.border,
               textColor: COLORS.text,
           },
           {
-              id: 'btn-preset',
-              label: 'Preset',
-              displayText: 'Preset ▸',
-              width: 74,
-              action: { kind: 'cycle_preset', direction: 1 },
+              id: 'btn-audition',
+              label: 'Audition',
+              displayText: 'Audition',
+              width: 58,
+              action: { kind: 'audition' },
               fill: COLORS.surfaceElevated,
               stroke: COLORS.border,
               textColor: COLORS.text,
           },
+          {
+              id: 'btn-add',
+              label: 'Add',
+              displayText: 'Add',
+              width: 36,
+              action: { kind: 'add_chord' },
+              fill: viewState.selection.length > 0 ? COLORS.primaryBtn : COLORS.surfaceElevated,
+              stroke: viewState.selection.length > 0 ? COLORS.primaryStroke : COLORS.border,
+              textColor: viewState.selection.length > 0 ? COLORS.white : COLORS.textMuted,
+          },
       ];
-      var row1Layout = layoutRightAlignedRow(row1Specs, 4, 22, safeWidth, marginX, btnGap, regions);
-      var row1Buttons = row1Layout.buttons;
-      var chordReadoutMaxX = row1Layout.leftEdge;
-      // Header Row 2 buttons (right-aligned)
+      var row1Layout = layoutRightAlignedRow(row1Specs, 4, 22, safeWidth, marginX, 3, minLeftReserved, regions);
+      var hasSteps = viewState.progression.steps.length > 0;
       var row2Specs = [
+          {
+              id: 'btn-entry-chords',
+              label: 'Chords',
+              displayText: 'Chords',
+              width: 46,
+              action: { kind: 'set_entry_mode', entryMode: 'chords' },
+              fill: viewState.entryMode === 'chords' ? COLORS.accentBg : COLORS.surfaceElevated,
+              stroke: viewState.entryMode === 'chords' ? COLORS.accent : COLORS.border,
+              textColor: viewState.entryMode === 'chords' ? COLORS.accentText : COLORS.textMuted,
+          },
+          {
+              id: 'btn-entry-melody',
+              label: 'Mel',
+              displayText: 'Mel',
+              width: 30,
+              action: { kind: 'set_entry_mode', entryMode: 'melody' },
+              fill: viewState.entryMode === 'melody' ? COLORS.accentBg : COLORS.surfaceElevated,
+              stroke: viewState.entryMode === 'melody' ? COLORS.accent : COLORS.border,
+              textColor: viewState.entryMode === 'melody' ? COLORS.accentText : COLORS.textMuted,
+          },
+          {
+              id: 'btn-melody-rest',
+              label: '+Rest',
+              displayText: '+Rest',
+              width: 42,
+              action: { kind: 'insert_melody_rest' },
+              fill: COLORS.surfaceElevated,
+              stroke: COLORS.border,
+              textColor: hasSteps ? COLORS.text : COLORS.disabledText,
+          },
+          {
+              id: 'btn-mute-chords',
+              label: 'M:Chd',
+              displayText: 'M:Chd',
+              width: 44,
+              action: { kind: 'toggle_mute_chords' },
+              fill: viewState.chordsMuted ? COLORS.muteFill : COLORS.surfaceElevated,
+              stroke: viewState.chordsMuted ? COLORS.muteStroke : COLORS.border,
+              textColor: viewState.chordsMuted ? COLORS.muteText : COLORS.textMuted,
+          },
+          {
+              id: 'btn-mute-melody',
+              label: 'M:Mel',
+              displayText: 'M:Mel',
+              width: 44,
+              action: { kind: 'toggle_mute_melody' },
+              fill: viewState.melodyMuted ? COLORS.muteFill : COLORS.surfaceElevated,
+              stroke: viewState.melodyMuted ? COLORS.muteStroke : COLORS.border,
+              textColor: viewState.melodyMuted ? COLORS.muteText : COLORS.textMuted,
+          },
           {
               id: 'btn-play',
               label: 'Play',
               displayText: viewState.isPlaying ? 'Stop' : 'Play',
-              width: 54,
+              width: 44,
               action: { kind: 'toggle_play' },
               fill: viewState.isPlaying ? COLORS.stopBtn : COLORS.playBtn,
               stroke: viewState.isPlaying ? COLORS.dangerStroke : COLORS.playStroke,
@@ -3053,7 +5864,7 @@ var __TonnetzUiBundle = (function (exports) {
               id: 'btn-loop',
               label: 'Loop',
               displayText: viewState.loop ? 'Loop ON' : 'Loop',
-              width: 64,
+              width: 56,
               action: { kind: 'toggle_loop' },
               fill: viewState.loop ? COLORS.accentBg : COLORS.surfaceElevated,
               stroke: viewState.loop ? COLORS.accent : COLORS.border,
@@ -3063,7 +5874,7 @@ var __TonnetzUiBundle = (function (exports) {
               id: 'btn-sync',
               label: 'Sync',
               displayText: viewState.transportSync ? 'Sync ON' : 'Sync',
-              width: 64,
+              width: 56,
               action: { kind: 'toggle_sync' },
               fill: viewState.transportSync ? COLORS.accentBg : COLORS.surfaceElevated,
               stroke: viewState.transportSync ? COLORS.accent : COLORS.border,
@@ -3073,7 +5884,7 @@ var __TonnetzUiBundle = (function (exports) {
               id: 'btn-create-clip',
               label: 'Create Clip',
               displayText: 'Create Clip',
-              width: 96,
+              width: 82,
               action: { kind: 'create_clip' },
               fill: COLORS.clipBtn,
               stroke: COLORS.accent,
@@ -3083,127 +5894,258 @@ var __TonnetzUiBundle = (function (exports) {
               id: 'btn-panic',
               label: 'Panic',
               displayText: 'Panic',
-              width: 56,
+              width: 44,
               action: { kind: 'panic' },
               fill: COLORS.dangerBtn,
               stroke: COLORS.dangerStroke,
               textColor: COLORS.dangerText,
           },
       ];
-      var row2Layout = layoutRightAlignedRow(row2Specs, 30, 22, safeWidth, marginX, btnGap, regions);
-      var row2Buttons = row2Layout.buttons;
-      var statusReadoutMaxX = row2Layout.leftEdge;
-      // Bottom Progression Strip
-      var stripY = safeHeight - transform.stripHeight;
-      var clearAllW = 80;
-      var clearAllX = safeWidth - marginX - clearAllW;
-      var clearAllY = stripY + 6;
-      var clearAllH = 22;
-      var clearAllRegion = {
-          id: 'btn-clear-all',
-          x: clearAllX,
-          y: clearAllY,
-          width: clearAllW,
-          height: clearAllH,
-          action: { kind: 'clear_progression' },
-          label: 'Clear All',
+      var row2Layout = layoutRightAlignedRow(row2Specs, 30, 22, safeWidth, marginX, 3, minLeftReserved, regions);
+      return {
+          row1Buttons: row1Layout.buttons,
+          row2Buttons: row2Layout.buttons,
+          chordReadoutMaxX: row1Layout.leftEdge,
+          statusReadoutMaxX: row2Layout.leftEdge,
       };
-      var clearAllButton = {
-          region: clearAllRegion,
-          displayText: 'Clear All',
-          fill: COLORS.dangerBtn,
-          stroke: COLORS.dangerStroke,
-          textColor: COLORS.dangerText,
-      };
-      regions.push(clearAllRegion);
-      // Step cards & pagination
+  }
+  function buildMelodyToolbarLayout(viewState, toolbarRect, regions) {
+      if (!toolbarRect) {
+          return { buttons: [], rightEdge: 0 };
+      }
+      var hasSteps = viewState.progression.steps.length > 0;
+      var hasMelody = viewState.melody.length > 0;
+      var selectedNote = findSelectedNote(viewState.melody, viewState.selectedMelodyNoteId);
+      var styleText = formatStyleLabel(viewState.melodyStyle);
+      var gridText = formatGridLabel(viewState.melodyGrid);
+      var specs = [
+          {
+              id: 'btn-melody-style',
+              label: styleText,
+              displayText: styleText,
+              width: 56,
+              action: { kind: 'cycle_melody_style', direction: 1 },
+              fill: COLORS.surfaceElevated,
+              stroke: COLORS.border,
+              textColor: COLORS.text,
+          },
+          {
+              id: 'btn-melody-gen',
+              label: 'Gen',
+              displayText: 'Gen',
+              width: 32,
+              action: { kind: 'generate_melody' },
+              fill: hasSteps ? COLORS.primaryBtn : COLORS.surfaceElevated,
+              stroke: hasSteps ? COLORS.primaryStroke : COLORS.border,
+              textColor: hasSteps ? COLORS.white : COLORS.disabledText,
+          },
+          {
+              id: 'btn-melody-grid',
+              label: gridText,
+              displayText: gridText,
+              width: 36,
+              action: { kind: 'cycle_melody_grid' },
+              fill: COLORS.surfaceElevated,
+              stroke: COLORS.border,
+              textColor: COLORS.accentText,
+          },
+          {
+              id: 'btn-melody-oct-down',
+              label: 'Oct-',
+              displayText: 'Oct-',
+              width: 32,
+              action: { kind: 'shift_melody_octave', delta: -1 },
+              fill: COLORS.surfaceElevated,
+              stroke: COLORS.border,
+              textColor: viewState.melodyOctave > -1 ? COLORS.text : COLORS.disabledText,
+          },
+          {
+              id: 'btn-melody-oct-up',
+              label: 'Oct+',
+              displayText: 'Oct+',
+              width: 32,
+              action: { kind: 'shift_melody_octave', delta: 1 },
+              fill: COLORS.surfaceElevated,
+              stroke: COLORS.border,
+              textColor: viewState.melodyOctave < 1 ? COLORS.text : COLORS.disabledText,
+          },
+          {
+              id: 'btn-melody-clear',
+              label: 'Clr',
+              displayText: 'Clr',
+              width: 28,
+              action: { kind: 'clear_melody' },
+              fill: hasMelody ? COLORS.dangerBtn : COLORS.surfaceElevated,
+              stroke: hasMelody ? COLORS.dangerStroke : COLORS.border,
+              textColor: hasMelody ? COLORS.dangerText : COLORS.disabledText,
+          },
+      ];
+      if (selectedNote) {
+          specs.push({
+              id: 'btn-melody-dur-dec',
+              label: '-',
+              displayText: '-',
+              width: 20,
+              action: {
+                  kind: 'set_melody_duration',
+                  noteId: selectedNote.id,
+                  delta: -viewState.melodyGrid,
+              },
+              fill: COLORS.surfaceElevated,
+              stroke: COLORS.border,
+              textColor: COLORS.text,
+          }, {
+              id: 'btn-melody-dur-inc',
+              label: '+',
+              displayText: '+',
+              width: 20,
+              action: {
+                  kind: 'set_melody_duration',
+                  noteId: selectedNote.id,
+                  delta: viewState.melodyGrid,
+              },
+              fill: COLORS.surfaceElevated,
+              stroke: COLORS.border,
+              textColor: COLORS.text,
+          }, {
+              id: 'btn-melody-del',
+              label: 'Del',
+              displayText: 'Del',
+              width: 28,
+              action: { kind: 'remove_melody_note', noteId: selectedNote.id },
+              fill: COLORS.dangerBtn,
+              stroke: COLORS.dangerStroke,
+              textColor: COLORS.dangerText,
+          });
+      }
+      var maxToolsW = toolbarRect.width >= 380 ? Math.max(120, toolbarRect.width - 76) : toolbarRect.width - 4;
+      return layoutLeftAlignedRow(specs, toolbarRect.x + 2, toolbarRect.y, toolbarRect.height, maxToolsW, 3, regions);
+  }
+  function buildStripLayout(viewState, safeWidth, stripY, marginX, scrollOffset, regions) {
       var steps = viewState.progression.steps;
-      var stepCards = [];
-      var innerWidth = safeWidth - marginX * 2;
-      var cardY = stripY + 34;
-      var cardH = 90;
-      var cardGap = STRIP_CARD_GAP;
-      var maxCardW = STRIP_MAX_CARD_WIDTH;
       var maxVisibleSteps = getStepStripMaxVisible(safeWidth);
       var visibleStartIndex = 0;
       var visibleEndIndex = steps.length;
-      var prevPageButton = null;
-      var nextPageButton = null;
-      var stripSummaryMaxX = clearAllX - 8;
-      if (steps.length > 0) {
-          if (steps.length > maxVisibleSteps) {
-              if (viewState.playingStepIndex !== null &&
-                  viewState.playingStepIndex >= 0 &&
-                  viewState.playingStepIndex < steps.length) {
-                  visibleStartIndex = Math.max(0, Math.min(steps.length - maxVisibleSteps, viewState.playingStepIndex - Math.floor(maxVisibleSteps / 2)));
-              }
-              else {
-                  visibleStartIndex = clampStepScrollOffset(scrollOffset, steps.length, maxVisibleSteps);
-              }
-              visibleEndIndex = Math.min(steps.length, visibleStartIndex + maxVisibleSteps);
-              var pageBtnW = 24;
-              var pageBtnGap = 4;
-              var nextBtnX = clearAllX - btnGap - pageBtnW;
-              var prevBtnX = nextBtnX - pageBtnGap - pageBtnW;
-              var canScrollPrev = viewState.playingStepIndex === null && visibleStartIndex > 0;
-              var canScrollNext = viewState.playingStepIndex === null && visibleEndIndex < steps.length;
-              var prevRegion = {
-                  id: 'btn-steps-prev',
-                  x: prevBtnX,
-                  y: clearAllY,
-                  width: pageBtnW,
-                  height: clearAllH,
-                  action: { kind: 'scroll_steps_prev' },
-                  label: '<',
-              };
-              var nextRegion = {
-                  id: 'btn-steps-next',
-                  x: nextBtnX,
-                  y: clearAllY,
-                  width: pageBtnW,
-                  height: clearAllH,
-                  action: { kind: 'scroll_steps_next' },
-                  label: '>',
-              };
-              prevPageButton = {
-                  region: prevRegion,
-                  displayText: '<',
-                  fill: COLORS.surfaceElevated,
-                  stroke: COLORS.border,
-                  textColor: canScrollPrev ? COLORS.text : COLORS.disabledText,
-              };
-              nextPageButton = {
-                  region: nextRegion,
-                  displayText: '>',
-                  fill: COLORS.surfaceElevated,
-                  stroke: COLORS.border,
-                  textColor: canScrollNext ? COLORS.text : COLORS.disabledText,
-              };
-              regions.push(prevRegion, nextRegion);
-              stripSummaryMaxX = prevBtnX - 8;
+      if (steps.length > maxVisibleSteps) {
+          if (viewState.playingStepIndex !== null &&
+              viewState.playingStepIndex >= 0 &&
+              viewState.playingStepIndex < steps.length) {
+              visibleStartIndex = Math.max(0, Math.min(steps.length - maxVisibleSteps, viewState.playingStepIndex - Math.floor(maxVisibleSteps / 2)));
           }
+          else {
+              visibleStartIndex = clampStepScrollOffset(scrollOffset, steps.length, maxVisibleSteps);
+          }
+          visibleEndIndex = Math.min(steps.length, visibleStartIndex + maxVisibleSteps);
+      }
+      var stripSpecs = [];
+      if (steps.length > maxVisibleSteps) {
+          var canScrollPrev = viewState.playingStepIndex === null && visibleStartIndex > 0;
+          var canScrollNext = viewState.playingStepIndex === null && visibleEndIndex < steps.length;
+          stripSpecs.push({
+              id: 'btn-steps-prev',
+              label: '<',
+              displayText: '<',
+              width: 22,
+              action: { kind: 'scroll_steps_prev' },
+              fill: COLORS.surfaceElevated,
+              stroke: COLORS.border,
+              textColor: canScrollPrev ? COLORS.text : COLORS.disabledText,
+          }, {
+              id: 'btn-steps-next',
+              label: '>',
+              displayText: '>',
+              width: 22,
+              action: { kind: 'scroll_steps_next' },
+              fill: COLORS.surfaceElevated,
+              stroke: COLORS.border,
+              textColor: canScrollNext ? COLORS.text : COLORS.disabledText,
+          });
+      }
+      stripSpecs.push({
+          id: 'btn-clip-target-all',
+          label: 'All',
+          displayText: 'All',
+          width: 28,
+          action: { kind: 'set_clip_target', clipTarget: 'all' },
+          fill: viewState.clipTarget === 'all' ? COLORS.accentBg : COLORS.surfaceElevated,
+          stroke: viewState.clipTarget === 'all' ? COLORS.accent : COLORS.border,
+          textColor: viewState.clipTarget === 'all' ? COLORS.accentText : COLORS.textMuted,
+      }, {
+          id: 'btn-clip-target-chords',
+          label: 'Chd',
+          displayText: 'Chd',
+          width: 32,
+          action: { kind: 'set_clip_target', clipTarget: 'chords' },
+          fill: viewState.clipTarget === 'chords' ? COLORS.accentBg : COLORS.surfaceElevated,
+          stroke: viewState.clipTarget === 'chords' ? COLORS.accent : COLORS.border,
+          textColor: viewState.clipTarget === 'chords' ? COLORS.accentText : COLORS.textMuted,
+      }, {
+          id: 'btn-clip-target-melody',
+          label: 'Mel',
+          displayText: 'Mel',
+          width: 32,
+          action: { kind: 'set_clip_target', clipTarget: 'melody' },
+          fill: viewState.clipTarget === 'melody' ? COLORS.accentBg : COLORS.surfaceElevated,
+          stroke: viewState.clipTarget === 'melody' ? COLORS.accent : COLORS.border,
+          textColor: viewState.clipTarget === 'melody' ? COLORS.accentText : COLORS.textMuted,
+      }, {
+          id: 'btn-clear-all',
+          label: 'Clear All',
+          displayText: 'Clear All',
+          width: 72,
+          action: { kind: 'clear_progression' },
+          fill: COLORS.dangerBtn,
+          stroke: COLORS.dangerStroke,
+          textColor: COLORS.dangerText,
+      });
+      var stripReserved = safeWidth >= 440 ? 64 : 36;
+      var stripHeaderLayout = layoutRightAlignedRow(stripSpecs, stripY + 6, 22, safeWidth, marginX, 4, stripReserved, regions);
+      var stepCards = [];
+      if (steps.length > 0) {
+          var innerWidth = safeWidth - marginX * 2;
+          var cardY = stripY + 34;
+          var cardH = 90;
+          var cardGap = STRIP_CARD_GAP;
           var visibleCount = visibleEndIndex - visibleStartIndex;
-          var cardW = Math.min(maxCardW, Math.floor((innerWidth - (visibleCount - 1) * cardGap) / visibleCount));
+          var cardW = Math.min(STRIP_MAX_CARD_WIDTH, Math.floor((innerWidth - (visibleCount - 1) * cardGap) / visibleCount));
           for (var idx = visibleStartIndex; idx < visibleEndIndex; idx++) {
               var slot = idx - visibleStartIndex;
               var cardX = marginX + slot * (cardW + cardGap);
               var step = steps[idx];
-              var chordLabel = describeTargets(step.targets).label;
+              var chordLabel = describeTargets(step.targets, viewState.transpose).label;
               var beatsText = step.beats + 'b';
+              var beatsDecRegion = {
+                  id: 'step-' + idx + '-beats-dec',
+                  x: cardX + 17,
+                  y: cardY + 5,
+                  width: 12,
+                  height: 20,
+                  action: { kind: 'adjust_step_beats', stepIndex: idx, delta: -0.25 },
+                  label: '-',
+              };
               var beatsRegion = {
                   id: 'step-' + idx + '-beats',
-                  x: cardX + 26,
+                  x: cardX + 30,
                   y: cardY + 5,
-                  width: 28,
+                  width: Math.max(16, cardW - 63),
                   height: 20,
-                  action: { kind: 'cycle_step_beats', stepIndex: idx },
+                  action: { kind: 'cycle_step_beats', stepIndex: idx, quick: true },
                   label: beatsText,
+              };
+              var beatsIncRegion = {
+                  id: 'step-' + idx + '-beats-inc',
+                  x: cardX + cardW - 32,
+                  y: cardY + 5,
+                  width: 12,
+                  height: 20,
+                  action: { kind: 'adjust_step_beats', stepIndex: idx, delta: 0.25 },
+                  label: '+',
               };
               var removeRegion = {
                   id: 'step-' + idx + '-remove',
-                  x: cardX + cardW - 24,
+                  x: cardX + cardW - 19,
                   y: cardY + 5,
-                  width: 20,
+                  width: 16,
                   height: 20,
                   action: { kind: 'remove_step', stepIndex: idx },
                   label: '×',
@@ -3249,7 +6191,7 @@ var __TonnetzUiBundle = (function (exports) {
                   action: { kind: 'move_step', stepIndex: idx, direction: 1 },
                   label: '→',
               };
-              regions.push(beatsRegion, removeRegion, selectRegion, leftRegion, dupRegion, rightRegion);
+              regions.push(beatsDecRegion, beatsRegion, beatsIncRegion, removeRegion, selectRegion, leftRegion, dupRegion, rightRegion);
               stepCards.push({
                   stepIndex: idx,
                   x: cardX,
@@ -3262,7 +6204,9 @@ var __TonnetzUiBundle = (function (exports) {
                   canMoveLeft: idx > 0,
                   canMoveRight: idx < steps.length - 1,
                   selectRegion: selectRegion,
+                  beatsDecRegion: beatsDecRegion,
                   beatsRegion: beatsRegion,
+                  beatsIncRegion: beatsIncRegion,
                   removeRegion: removeRegion,
                   leftRegion: leftRegion,
                   dupRegion: dupRegion,
@@ -3271,21 +6215,45 @@ var __TonnetzUiBundle = (function (exports) {
           }
       }
       return {
-          width: safeWidth,
-          height: safeHeight,
-          transform: transform,
-          row1Buttons: row1Buttons,
-          row2Buttons: row2Buttons,
-          chordReadoutMaxX: chordReadoutMaxX,
-          statusReadoutMaxX: statusReadoutMaxX,
-          clearAllButton: clearAllButton,
-          prevPageButton: prevPageButton,
-          nextPageButton: nextPageButton,
-          stripSummaryMaxX: stripSummaryMaxX,
+          stripButtons: stripHeaderLayout.buttons,
+          stripSummaryMaxX: stripHeaderLayout.leftEdge,
           stepCards: stepCards,
           visibleStartIndex: visibleStartIndex,
           visibleEndIndex: visibleEndIndex,
           maxVisibleSteps: maxVisibleSteps,
+      };
+  }
+  function buildLayout(viewState, width, height, lattice, scrollOffset) {
+      var safeSize = sanitizeCanvasSize(width, height);
+      var safeWidth = safeSize.width;
+      var safeHeight = safeSize.height;
+      var totalBeats = getTotalBeats(viewState.progression.steps);
+      var baseLowMidi = DEFAULT_MELODY_ROLL_LOW_MIDI + viewState.melodyOctave * 12;
+      var paneLayout = computeM4lPaneLayout(lattice, safeWidth, safeHeight, viewState.viewMode, totalBeats > 0 ? totalBeats : 8, viewState.melodyGrid, baseLowMidi, DEFAULT_MELODY_ROLL_ROWS, DEFAULT_M4L_LAYOUT);
+      var transform = paneLayout.latticeTransform ||
+          computeViewportTransform(lattice, safeWidth, safeHeight, DEFAULT_M4L_LAYOUT);
+      var marginX = STRIP_MARGIN_X;
+      var regions = [];
+      var header = buildHeaderLayout(viewState, safeWidth, marginX, regions);
+      var melodyToolbar = buildMelodyToolbarLayout(viewState, paneLayout.melodyToolbarRect, regions);
+      var strip = buildStripLayout(viewState, safeWidth, paneLayout.stripRect.y, marginX, scrollOffset, regions);
+      return {
+          width: safeWidth,
+          height: safeHeight,
+          transform: transform,
+          paneLayout: paneLayout,
+          row1Buttons: header.row1Buttons,
+          row2Buttons: header.row2Buttons,
+          chordReadoutMaxX: header.chordReadoutMaxX,
+          statusReadoutMaxX: header.statusReadoutMaxX,
+          melodyToolbarButtons: melodyToolbar.buttons,
+          melodyToolbarRightX: melodyToolbar.rightEdge,
+          stripButtons: strip.stripButtons,
+          stripSummaryMaxX: strip.stripSummaryMaxX,
+          stepCards: strip.stepCards,
+          visibleStartIndex: strip.visibleStartIndex,
+          visibleEndIndex: strip.visibleEndIndex,
+          maxVisibleSteps: strip.maxVisibleSteps,
           regions: regions,
       };
   }
@@ -3298,37 +6266,24 @@ var __TonnetzUiBundle = (function (exports) {
       return buildLayout(viewState, width, height, lattice, scrollOffset).regions;
   }
   function drawButton(mg, btn, fontSize) {
+      if (fontSize === void 0) { fontSize = 11; }
       var region = btn.region, displayText = btn.displayText, fill = btn.fill, stroke = btn.stroke, textColor = btn.textColor;
+      var isClearAll = region.id === 'btn-clear-all';
       fillAndStrokeRect(mg, region.x, region.y, region.width, region.height, fill, stroke, 1);
-      drawFittedCenteredText(mg, displayText, region.x + region.width / 2, region.y + region.height / 2, region.width - 8, textColor, fontSize);
+      drawFittedCenteredText(mg, displayText, region.x + region.width / 2, region.y + region.height / 2, region.width - (isClearAll ? 8 : 6), textColor, fontSize);
   }
   function drawSmallButton(mg, region, text, fill, stroke, textColor, fontSize) {
       if (fontSize === void 0) { fontSize = 10; }
       fillAndStrokeRect(mg, region.x, region.y, region.width, region.height, fill, stroke, 1);
       drawFittedCenteredText(mg, text, region.x + region.width / 2, region.y + region.height / 2, region.width - 4, textColor, fontSize);
   }
-  /**
-   * Renders the full Tonnetz Studio Max for Live `mgraphics` canvas (header controls,
-   * 52 triangles, harmonic path overlay, 37 pitch nodes, bass-anchor gold highlights,
-   * and bottom progression strip) using `text_measure` exclusively.
-   */
-  function renderM4lLattice(mg, viewState, width, height, regionsOut, lattice, scrollOffset) {
-      if (lattice === void 0) { lattice = DEFAULT_LATTICE; }
-      var layout = buildLayout(viewState, width, height, lattice, scrollOffset);
-      var transform = layout.transform;
-      if (regionsOut) {
-          regionsOut.length = 0;
-          for (var i = 0; i < layout.regions.length; i++) {
-              regionsOut.push(layout.regions[i]);
-          }
+  function renderLatticePane(mg, viewState, lattice, layout) {
+      var latticeRect = layout.paneLayout.latticeRect;
+      var transform = layout.paneLayout.latticeTransform;
+      if (!latticeRect || !transform) {
+          return;
       }
-      // 1. Canvas background
-      fillAndStrokeRect(mg, 0, 0, layout.width, layout.height, COLORS.bg);
-      // 2. Plot background
-      var plotAreaY = transform.headerHeight;
-      var plotAreaH = Math.max(1, layout.height - transform.headerHeight - transform.stripHeight);
-      fillAndStrokeRect(mg, 4, plotAreaY + 2, Math.max(1, layout.width - 8), Math.max(1, plotAreaH - 4), COLORS.plotBg, viewState.shiftHeld ? COLORS.accent : COLORS.border, viewState.shiftHeld ? 1.8 : 1);
-      // 3. Selection & playback lookup tables
+      fillAndStrokeRect(mg, 4, latticeRect.y + 2, Math.max(1, layout.width - 8), Math.max(1, latticeRect.height - 4), COLORS.plotBg, viewState.shiftHeld ? COLORS.accent : COLORS.border, viewState.shiftHeld ? 1.8 : 1);
       var selectedKeys = {};
       for (var i = 0; i < viewState.selection.length; i++) {
           selectedKeys[targetKey(viewState.selection[i])] = true;
@@ -3346,8 +6301,7 @@ var __TonnetzUiBundle = (function (exports) {
               playingKeys[targetKey(activeTargets[i])] = true;
           }
       }
-      // 4. Draw all 52 triangles
-      var triFontSize = Math.max(9, Math.round(12 * transform.scale));
+      var triFontSize = Math.max(8, Math.round(12 * transform.scale));
       for (var i = 0; i < lattice.triangles.length; i++) {
           var tri = lattice.triangles[i];
           var p0 = latticeToScreen(tri.vertices[0].x, tri.vertices[0].y, transform);
@@ -3385,7 +6339,6 @@ var __TonnetzUiBundle = (function (exports) {
           var centroidScreen = latticeToScreen(tri.centroid.x, tri.centroid.y + (tri.quality === 'M' ? 5 : -1), transform);
           drawCenteredText(mg, tri.label, centroidScreen.x, centroidScreen.y, labelColor, triFontSize);
       }
-      // 5. Harmonic path overlay (polyline + numbered step badges)
       var pathPoints = [];
       for (var i = 0; i < viewState.progression.steps.length; i++) {
           var centroid = getTargetsCentroid(viewState.progression.steps[i].targets, lattice);
@@ -3404,8 +6357,8 @@ var __TonnetzUiBundle = (function (exports) {
           mg.set_line_width(2.4);
           mg.stroke();
       }
-      var badgeRadius = Math.max(8, Math.min(12, Math.round(11 * transform.scale * 10) / 10));
-      var badgeFontSize = Math.max(8, Math.round(10 * transform.scale));
+      var badgeRadius = Math.max(6, Math.min(12, Math.round(11 * transform.scale * 10) / 10));
+      var badgeFontSize = Math.max(7, Math.round(10 * transform.scale));
       for (var i = 0; i < pathPoints.length; i++) {
           var pt = pathPoints[i];
           var isStepPlaying = viewState.playingStepIndex === pt.index;
@@ -3418,9 +6371,8 @@ var __TonnetzUiBundle = (function (exports) {
           mg.stroke();
           drawCenteredText(mg, String(pt.index + 1), pt.x, pt.y, isStepPlaying ? COLORS.playingText : COLORS.goldStroke, badgeFontSize);
       }
-      // 6. Draw all 37 pitch nodes on top
-      var nodeRadius = Math.max(9, Math.min(16, Math.round(16 * transform.scale * 10) / 10));
-      var nodeFontSize = Math.max(8, Math.round(11 * transform.scale));
+      var nodeRadius = Math.max(7, Math.min(16, Math.round(16 * transform.scale * 10) / 10));
+      var nodeFontSize = Math.max(7.5, Math.round(11 * transform.scale));
       for (var i = 0; i < lattice.nodes.length; i++) {
           var node = lattice.nodes[i];
           var pos = latticeToScreen(node.x, node.y, transform);
@@ -3461,7 +6413,6 @@ var __TonnetzUiBundle = (function (exports) {
           mg.stroke();
           drawCenteredText(mg, node.name, pos.x, pos.y, textColor, nodeFontSize);
       }
-      // Shift staging pill inside plot header edge
       if (viewState.shiftHeld) {
           var pillText = 'Shift held — click silently, release to play';
           mg.select_font_face(FONT_FAMILY);
@@ -3469,12 +6420,216 @@ var __TonnetzUiBundle = (function (exports) {
           var pillDims = measureText(mg, pillText);
           var pillW = Math.min(layout.width - 28, pillDims[0] + 18);
           var pillX = (layout.width - pillW) / 2;
-          var pillY = plotAreaY + 5;
+          var pillY = latticeRect.y + 5;
           fillAndStrokeRect(mg, pillX, pillY, pillW, 18, COLORS.accentBg, COLORS.accent, 1);
           drawCenteredText(mg, fitTextToWidth(mg, pillText, pillW - 10), pillX + pillW / 2, pillY + 9, COLORS.accentText, 10);
       }
-      // 7. Top Header Bar
-      fillAndStrokeRect(mg, 0, 0, layout.width, transform.headerHeight, COLORS.surface, COLORS.border, 1);
+      else if (viewState.entryMode === 'melody' && latticeRect.height >= 120) {
+          var modeText = 'Melody entry · Cursor ' + viewState.melodyCursorBeat + 'b';
+          mg.select_font_face(FONT_FAMILY);
+          mg.set_font_size(9.5);
+          var pillDims = measureText(mg, modeText);
+          var pillW = Math.min(layout.width - 28, pillDims[0] + 14);
+          var pillX = (layout.width - pillW) / 2;
+          var pillY = latticeRect.y + 4;
+          fillAndStrokeRect(mg, pillX, pillY, pillW, 16, COLORS.accentBg, COLORS.accent, 1);
+          drawCenteredText(mg, fitTextToWidth(mg, modeText, pillW - 8), pillX + pillW / 2, pillY + 8, COLORS.accentText, 9.5);
+      }
+  }
+  function drawMelodyRollGrid(mg, viewState, paneRect, grid) {
+      var steps = viewState.progression.steps;
+      var totalBeats = getTotalBeats(steps);
+      var totalTicks = beatToTick16(totalBeats);
+      if (steps.length === 0 || totalTicks <= 0) {
+          fillAndStrokeRect(mg, grid.gridX, grid.gridY, grid.gridWidth, grid.gridHeight, COLORS.plotBg, COLORS.border, 1);
+          drawFittedCenteredText(mg, 'Add at least one chord step to edit or generate melody.', grid.gridX + grid.gridWidth / 2, grid.gridY + grid.gridHeight / 2, grid.gridWidth - 16, COLORS.textMuted, 10.5);
+          return { offscreenLow: 0, offscreenHigh: 0 };
+      }
+      var rowH = grid.gridHeight / grid.rowCount;
+      var stepRanges = buildStepBeatRanges(steps, viewState.transpose);
+      // 1. Row backgrounds (black/white key contrast) + pitch labels
+      var gutterX = paneRect.x + 3;
+      var gutterW = Math.max(12, grid.gridX - paneRect.x - 5);
+      var labelFontSize = rowH >= 10 ? Math.min(9.5, Math.max(7.5, Math.floor(rowH * 0.72))) : 8.5;
+      for (var rowIndex = 0; rowIndex < grid.rowCount; rowIndex++) {
+          var baseMidi = melodyRollRowPitch(rowIndex, grid.baseLowMidi, grid.rowCount);
+          if (baseMidi === null)
+              continue;
+          var voicedMidi = voiceMelodyNote(baseMidi, viewState.transpose, viewState.progression.octave);
+          var voicedPc = normalizePc(voicedMidi);
+          var isBlackKey = isAccidentalPc(voicedPc);
+          var rowY = grid.gridY + rowIndex * rowH;
+          fillAndStrokeRect(mg, grid.gridX, rowY, grid.gridWidth, rowH, isBlackKey ? COLORS.blackKeyRow : COLORS.whiteKeyRow);
+          var isBottom = rowIndex === grid.rowCount - 1;
+          var isTop = rowIndex === 0;
+          var isMidOctave = rowIndex === 11 && grid.gridHeight >= 40;
+          var shouldDrawLabel = rowH >= 10 || isTop || isBottom || isMidOctave;
+          if (shouldDrawLabel) {
+              var labelY = isTop
+                  ? Math.max(grid.gridY + 5, rowY + rowH / 2)
+                  : isBottom
+                      ? Math.min(grid.gridY + grid.gridHeight - 5, rowY + rowH / 2)
+                      : rowY + rowH / 2;
+              var isTonic = voicedPc === normalizePc(viewState.transpose);
+              drawLeftText(mg, midiToNoteName(voicedMidi), gutterX, labelY, gutterW, isTonic ? COLORS.accentText : COLORS.textMuted, labelFontSize);
+          }
+      }
+      // 2. Chord-tone and chord-root shading across each step span
+      for (var sIdx = 0; sIdx < stepRanges.length; sIdx++) {
+          var range = stepRanges[sIdx];
+          var startTick = beatToTick16(range.startBeat);
+          var endTick = beatToTick16(range.endBeat);
+          if (endTick <= startTick)
+              continue;
+          var spanX = grid.gridX + (startTick / totalTicks) * grid.gridWidth;
+          var spanW = ((endTick - startTick) / totalTicks) * grid.gridWidth;
+          var context = getChordContextAtBeat(steps, range.startBeat, viewState.transpose);
+          if (!context)
+              continue;
+          for (var rowIndex = 0; rowIndex < grid.rowCount; rowIndex++) {
+              var baseMidi = melodyRollRowPitch(rowIndex, grid.baseLowMidi, grid.rowCount);
+              if (baseMidi === null)
+                  continue;
+              var basePc = normalizePc(baseMidi);
+              var isRoot = context.baseRootPc === basePc;
+              var isTone = containsNumber(context.basePitchClasses, basePc);
+              if (!isRoot && !isTone)
+                  continue;
+              var rowY = grid.gridY + rowIndex * rowH;
+              fillAndStrokeRect(mg, spanX, rowY, spanW, rowH, isRoot ? COLORS.chordRootCell : COLORS.chordToneCell);
+          }
+      }
+      // 3. Horizontal octave separators (when rows tall enough) & vertical grid lines
+      if (rowH >= 5) {
+          for (var rowIndex = 1; rowIndex < grid.rowCount; rowIndex++) {
+              var baseMidi = melodyRollRowPitch(rowIndex, grid.baseLowMidi, grid.rowCount);
+              if (baseMidi === null)
+                  continue;
+              var voicedPc = normalizePc(voiceMelodyNote(baseMidi, viewState.transpose, viewState.progression.octave));
+              if (voicedPc === 0 || rowH >= 10) {
+                  var y = grid.gridY + rowIndex * rowH;
+                  drawStrokeLine(mg, grid.gridX, y, grid.gridX + grid.gridWidth, y, voicedPc === 0 ? COLORS.stepGridLine : COLORS.gridLine, voicedPc === 0 ? 1.1 : 0.6);
+              }
+          }
+      }
+      var stepGridTicks = Math.max(1, beatToTick16(grid.gridResolution));
+      for (var tick = stepGridTicks; tick < totalTicks; tick += stepGridTicks) {
+          var x = grid.gridX + (tick / totalTicks) * grid.gridWidth;
+          drawStrokeLine(mg, x, grid.gridY, x, grid.gridY + grid.gridHeight, COLORS.gridLine, 0.8);
+      }
+      for (var sIdx = 1; sIdx < stepRanges.length; sIdx++) {
+          var boundaryTick = beatToTick16(stepRanges[sIdx].startBeat);
+          var x = grid.gridX + (boundaryTick / totalTicks) * grid.gridWidth;
+          drawStrokeLine(mg, x, grid.gridY, x, grid.gridY + grid.gridHeight, COLORS.stepGridLine, 1.3);
+      }
+      // Outer grid border
+      mg.new_path();
+      mg.rectangle(grid.gridX, grid.gridY, grid.gridWidth, grid.gridHeight);
+      setColor(mg, COLORS.border);
+      mg.set_line_width(1);
+      mg.stroke();
+      // 4. Existing Melody Note Bars + offscreen counter
+      var offscreenLow = 0;
+      var offscreenHigh = 0;
+      var maxVisibleMidi = grid.baseLowMidi + grid.rowCount - 1;
+      for (var i = 0; i < viewState.melody.length; i++) {
+          var note = viewState.melody[i];
+          if (note.midi < grid.baseLowMidi) {
+              offscreenLow += 1;
+              continue;
+          }
+          if (note.midi > maxVisibleMidi) {
+              offscreenHigh += 1;
+              continue;
+          }
+          var rect = melodyNoteToRect(note.startBeat, note.durationBeats, note.midi, grid);
+          if (!rect)
+              continue;
+          var isSelected = note.id === viewState.selectedMelodyNoteId;
+          var padY = rect.height >= 6 ? 1 : 0;
+          var barW = Math.max(3, rect.width - 1);
+          var barH = Math.max(1.2, rect.height - padY * 2);
+          var fill = isSelected
+              ? COLORS.playingFill
+              : viewState.melodyMuted
+                  ? COLORS.noteBarMutedFill
+                  : COLORS.noteBarFill;
+          var stroke = isSelected ? COLORS.goldStroke : COLORS.selectedStroke;
+          fillAndStrokeRect(mg, rect.x, rect.y + padY, barW, barH, fill, stroke, isSelected ? 1.6 : 0.9);
+          if (barW >= 22 && barH >= 9) {
+              var noteLabel = midiToNoteName(voiceMelodyNote(note.midi, viewState.transpose, viewState.progression.octave));
+              drawFittedCenteredText(mg, noteLabel, rect.x + barW / 2, rect.y + padY + barH / 2, barW - 4, viewState.melodyMuted && !isSelected ? COLORS.text : COLORS.noteBarText, 8.5);
+          }
+      }
+      // 5. Entry cursor line
+      var cursorTicks = Math.max(0, Math.min(totalTicks, beatToTick16(viewState.melodyCursorBeat)));
+      var cursorX = grid.gridX + (cursorTicks / totalTicks) * grid.gridWidth;
+      drawStrokeLine(mg, cursorX, grid.gridY, cursorX, grid.gridY + grid.gridHeight, COLORS.accent, 1.5);
+      // 6. Live playback playhead line
+      if (viewState.playheadBeat !== null && totalTicks > 0) {
+          var playTicks = Math.max(0, Math.min(totalTicks, beatToTick16(viewState.playheadBeat)));
+          var playX = grid.gridX + (playTicks / totalTicks) * grid.gridWidth;
+          drawStrokeLine(mg, playX, grid.gridY, playX, grid.gridY + grid.gridHeight, COLORS.playingStroke, 2.0);
+      }
+      return { offscreenLow: offscreenLow, offscreenHigh: offscreenHigh };
+  }
+  function renderMelodyRollPane(mg, viewState, layout) {
+      var paneRect = layout.paneLayout.melodyPaneRect;
+      var toolbarRect = layout.paneLayout.melodyToolbarRect;
+      var grid = layout.paneLayout.melodyGrid;
+      if (!paneRect || !toolbarRect || !grid) {
+          return;
+      }
+      fillAndStrokeRect(mg, paneRect.x, paneRect.y, paneRect.width, paneRect.height, COLORS.plotBg, COLORS.border, 1);
+      for (var i = 0; i < layout.melodyToolbarButtons.length; i++) {
+          drawButton(mg, layout.melodyToolbarButtons[i], 9.5);
+      }
+      // Chord-context header band above grid
+      var steps = viewState.progression.steps;
+      var totalBeats = getTotalBeats(steps);
+      var totalTicks = beatToTick16(totalBeats);
+      var bandY = toolbarRect.y + toolbarRect.height + 2;
+      var bandH = Math.max(10, grid.gridY - bandY - 1);
+      if (steps.length > 0 && totalTicks > 0) {
+          var stepRanges = buildStepBeatRanges(steps, viewState.transpose);
+          for (var i = 0; i < stepRanges.length; i++) {
+              var range = stepRanges[i];
+              var startTick = beatToTick16(range.startBeat);
+              var endTick = beatToTick16(range.endBeat);
+              if (endTick <= startTick)
+                  continue;
+              var bandX = grid.gridX + (startTick / totalTicks) * grid.gridWidth;
+              var bandW = ((endTick - startTick) / totalTicks) * grid.gridWidth;
+              var isPlaying = viewState.playingStepIndex === range.stepIndex;
+              fillAndStrokeRect(mg, bandX, bandY, bandW, bandH, isPlaying ? COLORS.playingTint : COLORS.surfaceElevated, isPlaying ? COLORS.playingFill : COLORS.border, 1);
+              var bandText = bandW >= 54 ? range.label + ' ' + range.beats + 'b' : range.label;
+              drawFittedCenteredText(mg, bandText, bandX + bandW / 2, bandY + bandH / 2, bandW - 4, isPlaying ? COLORS.goldStroke : COLORS.text, bandH >= 16 ? 9.5 : 8.5);
+          }
+      }
+      var _a = drawMelodyRollGrid(mg, viewState, paneRect, grid), offscreenLow = _a.offscreenLow, offscreenHigh = _a.offscreenHigh;
+      // Toolbar right-side range / offscreen note indicator
+      var infoX = layout.melodyToolbarRightX + 4;
+      var infoMaxW = toolbarRect.x + toolbarRect.width - 4 - infoX;
+      if (infoMaxW >= 24) {
+          var totalOffscreen = offscreenLow + offscreenHigh;
+          var lowName = midiToNoteName(voiceMelodyNote(grid.baseLowMidi, viewState.transpose, viewState.progression.octave));
+          var highName = midiToNoteName(voiceMelodyNote(grid.baseLowMidi + grid.rowCount - 1, viewState.transpose, viewState.progression.octave));
+          var infoText = lowName + '–' + highName;
+          var infoColor = COLORS.textMuted;
+          if (totalOffscreen > 0) {
+              var parts = [];
+              if (offscreenLow > 0)
+                  parts.push('▼' + offscreenLow);
+              if (offscreenHigh > 0)
+                  parts.push('▲' + offscreenHigh);
+              infoText = parts.join(' ') + ' off';
+              infoColor = COLORS.goldStroke;
+          }
+          drawLeftText(mg, infoText, infoX, toolbarRect.y + toolbarRect.height / 2, infoMaxW, infoColor, 9.5);
+      }
+  }
+  function renderHeaderBar(mg, viewState, layout) {
+      fillAndStrokeRect(mg, 0, 0, layout.width, layout.paneLayout.headerRect.height, COLORS.surface, COLORS.border, 1);
       var chordText = viewState.activeVoicedNotes.length > 0
           ? viewState.activeChord.label + '  ·  ' + viewState.activeVoicedNotes.join(' ')
           : viewState.activeChord.label;
@@ -3482,14 +6637,16 @@ var __TonnetzUiBundle = (function (exports) {
       var statusLine = viewState.progression.bpm + ' BPM  ·  ' + viewState.status;
       drawLeftText(mg, statusLine, 10, 41, Math.max(0, layout.statusReadoutMaxX - 10), COLORS.textMuted, 10.5);
       for (var i = 0; i < layout.row1Buttons.length; i++) {
-          drawButton(mg, layout.row1Buttons[i], 10.5);
+          drawButton(mg, layout.row1Buttons[i], 10);
       }
       for (var i = 0; i < layout.row2Buttons.length; i++) {
-          drawButton(mg, layout.row2Buttons[i], 10.5);
+          drawButton(mg, layout.row2Buttons[i], 10);
       }
-      // 8. Bottom Progression Strip
-      var stripY = layout.height - transform.stripHeight;
-      fillAndStrokeRect(mg, 0, stripY, layout.width, transform.stripHeight, COLORS.surface, COLORS.border, 1);
+  }
+  function renderProgressionStrip(mg, viewState, layout) {
+      var stripY = layout.paneLayout.stripRect.y;
+      var stripHeight = layout.paneLayout.stripRect.height;
+      fillAndStrokeRect(mg, 0, stripY, layout.width, stripHeight, COLORS.surface, COLORS.border, 1);
       var stepsCount = viewState.progression.steps.length;
       var totalBeats = getTotalBeats(viewState.progression.steps);
       var presetLabel = viewState.presetIndex >= 0 && viewState.presetIndex < STARTER_PRESETS.length
@@ -3515,35 +6672,55 @@ var __TonnetzUiBundle = (function (exports) {
               'b)  ·  ' +
               presetLabel;
       drawLeftText(mg, stripTitle, 10, stripY + 17, Math.max(0, layout.stripSummaryMaxX - 10), COLORS.textMuted, 11);
-      if (layout.prevPageButton) {
-          drawButton(mg, layout.prevPageButton, 10.5);
+      for (var i = 0; i < layout.stripButtons.length; i++) {
+          drawButton(mg, layout.stripButtons[i], 10.5);
       }
-      if (layout.nextPageButton) {
-          drawButton(mg, layout.nextPageButton, 10.5);
-      }
-      drawButton(mg, layout.clearAllButton, 10.5);
       if (layout.stepCards.length === 0) {
           drawCenteredText(mg, 'No steps yet — double-click a chord on the lattice or click Add.', layout.width / 2, stripY + 78, COLORS.textMuted, 11);
+          return;
       }
-      else {
-          for (var i = 0; i < layout.stepCards.length; i++) {
-              var card = layout.stepCards[i];
-              fillAndStrokeRect(mg, card.x, card.y, card.width, card.height, card.isPlaying ? [48 / 255, 36 / 255, 16 / 255, 1] : COLORS.surfaceElevated, card.isPlaying ? COLORS.playingFill : COLORS.border, card.isPlaying ? 1.8 : 1);
-              drawLeftText(mg, '#' + (card.stepIndex + 1), card.x + 6, card.y + 15, 18, COLORS.textMuted, 9.5);
-              drawSmallButton(mg, card.beatsRegion, card.beatsText, COLORS.surface, COLORS.border, COLORS.accentText, 9.5);
-              drawSmallButton(mg, card.removeRegion, '×', COLORS.dangerBtn, COLORS.dangerStroke, COLORS.dangerText, 10.5);
-              // Selectable chord name body
-              fillAndStrokeRect(mg, card.selectRegion.x, card.selectRegion.y, card.selectRegion.width, card.selectRegion.height, card.isPlaying ? COLORS.playingFill : COLORS.surface, card.isPlaying ? COLORS.goldStroke : COLORS.border, 1);
-              drawFittedCenteredText(mg, card.label, card.selectRegion.x + card.selectRegion.width / 2, card.selectRegion.y + card.selectRegion.height / 2, card.selectRegion.width - 8, card.isPlaying ? COLORS.playingText : COLORS.text, 11.5);
-              drawSmallButton(mg, card.leftRegion, '←', COLORS.surface, COLORS.border, card.canMoveLeft ? COLORS.text : COLORS.disabledText, 10);
-              drawSmallButton(mg, card.dupRegion, '+1', COLORS.surface, COLORS.border, COLORS.text, 9.5);
-              drawSmallButton(mg, card.rightRegion, '→', COLORS.surface, COLORS.border, card.canMoveRight ? COLORS.text : COLORS.disabledText, 10);
+      for (var i = 0; i < layout.stepCards.length; i++) {
+          var card = layout.stepCards[i];
+          fillAndStrokeRect(mg, card.x, card.y, card.width, card.height, card.isPlaying ? COLORS.playingTint : COLORS.surfaceElevated, card.isPlaying ? COLORS.playingFill : COLORS.border, card.isPlaying ? 1.8 : 1);
+          drawLeftText(mg, '#' + (card.stepIndex + 1), card.x + 3, card.y + 15, 14, COLORS.textMuted, 8.5);
+          drawSmallButton(mg, card.beatsDecRegion, '-', COLORS.surface, COLORS.border, COLORS.textMuted, 9.5);
+          drawSmallButton(mg, card.beatsRegion, card.beatsText, COLORS.surface, COLORS.border, COLORS.accentText, 9);
+          drawSmallButton(mg, card.beatsIncRegion, '+', COLORS.surface, COLORS.border, COLORS.textMuted, 9.5);
+          drawSmallButton(mg, card.removeRegion, '×', COLORS.dangerBtn, COLORS.dangerStroke, COLORS.dangerText, 10.5);
+          fillAndStrokeRect(mg, card.selectRegion.x, card.selectRegion.y, card.selectRegion.width, card.selectRegion.height, card.isPlaying ? COLORS.playingFill : COLORS.surface, card.isPlaying ? COLORS.goldStroke : COLORS.border, 1);
+          drawFittedCenteredText(mg, card.label, card.selectRegion.x + card.selectRegion.width / 2, card.selectRegion.y + card.selectRegion.height / 2, card.selectRegion.width - 8, card.isPlaying ? COLORS.playingText : COLORS.text, 11.5);
+          drawSmallButton(mg, card.leftRegion, '←', COLORS.surface, COLORS.border, card.canMoveLeft ? COLORS.text : COLORS.disabledText, 10);
+          drawSmallButton(mg, card.dupRegion, '+1', COLORS.surface, COLORS.border, COLORS.text, 9.5);
+          drawSmallButton(mg, card.rightRegion, '→', COLORS.surface, COLORS.border, card.canMoveRight ? COLORS.text : COLORS.disabledText, 10);
+      }
+  }
+  /**
+   * Renders the full Tonnetz Studio Max for Live `mgraphics` canvas across `'lattice'`,
+   * `'split'`, and `'melody'` views using `text_measure` exclusively.
+   */
+  function renderM4lLattice(mg, viewState, width, height, regionsOut, lattice, scrollOffset) {
+      if (lattice === void 0) { lattice = DEFAULT_LATTICE; }
+      var layout = buildLayout(viewState, width, height, lattice, scrollOffset);
+      if (regionsOut) {
+          regionsOut.length = 0;
+          for (var i = 0; i < layout.regions.length; i++) {
+              regionsOut.push(layout.regions[i]);
           }
       }
+      fillAndStrokeRect(mg, 0, 0, layout.width, layout.height, COLORS.bg);
+      if (viewState.viewMode !== 'melody') {
+          renderLatticePane(mg, viewState, lattice, layout);
+      }
+      if (viewState.viewMode === 'split' || viewState.viewMode === 'melody') {
+          renderMelodyRollPane(mg, viewState, layout);
+      }
+      renderHeaderBar(mg, viewState, layout);
+      renderProgressionStrip(mg, viewState, layout);
       return {
           width: layout.width,
           height: layout.height,
-          transform: transform,
+          transform: layout.transform,
+          paneLayout: layout.paneLayout,
           regions: layout.regions,
           visibleStartIndex: layout.visibleStartIndex,
           visibleEndIndex: layout.visibleEndIndex,
@@ -3567,6 +6744,10 @@ var __TonnetzUiBundle = (function (exports) {
       }
       return ar;
   };
+  var VIEW_MODES = ['lattice', 'split', 'melody'];
+  var ENTRY_MODES = ['chords', 'melody'];
+  var CLIP_TARGETS = ['all', 'chords', 'melody'];
+  var MELODY_STYLES = ['lyrical', 'arpeggio', 'syncopated', 'counterline'];
   function getGlobalScope() {
       if (typeof globalThis !== 'undefined') {
           return globalThis;
@@ -3578,7 +6759,7 @@ var __TonnetzUiBundle = (function (exports) {
       var safeBpm = typeof bpm === 'number' && isFinite(bpm)
           ? Math.max(40, Math.min(200, bpm))
           : 100;
-      return Math.round(60000 / safeBpm);
+      return Math.round(60000 / safeBpm / 4);
   }
   function coerceMaxBoolean(value) {
       if (typeof value === 'boolean') {
@@ -3586,6 +6767,65 @@ var __TonnetzUiBundle = (function (exports) {
       }
       var n = Number(value);
       return isFinite(n) && n !== 0;
+  }
+  function coerceViewMode(value) {
+      if (value === 'lattice' || value === 'split' || value === 'melody') {
+          return value;
+      }
+      if (typeof value === 'number' && isFinite(value)) {
+          var idx = Math.round(value);
+          if (idx >= 0 && idx < VIEW_MODES.length) {
+              return VIEW_MODES[idx];
+          }
+      }
+      return null;
+  }
+  function coerceEntryMode(value) {
+      if (value === 'chords' || value === 'melody') {
+          return value;
+      }
+      if (typeof value === 'number' && isFinite(value)) {
+          var idx = Math.round(value);
+          if (idx >= 0 && idx < ENTRY_MODES.length) {
+              return ENTRY_MODES[idx];
+          }
+      }
+      return null;
+  }
+  function coerceClipTarget(value) {
+      if (value === 'all' || value === 'chords' || value === 'melody') {
+          return value;
+      }
+      if (typeof value === 'number' && isFinite(value)) {
+          var idx = Math.round(value);
+          if (idx >= 0 && idx < CLIP_TARGETS.length) {
+              return CLIP_TARGETS[idx];
+          }
+      }
+      return null;
+  }
+  function coerceMelodyStyle(value) {
+      if (value === 'lyrical' ||
+          value === 'arpeggio' ||
+          value === 'syncopated' ||
+          value === 'counterline') {
+          return value;
+      }
+      if (typeof value === 'number' && isFinite(value)) {
+          var idx = Math.round(value);
+          if (idx >= 0 && idx < MELODY_STYLES.length) {
+              return MELODY_STYLES[idx];
+          }
+      }
+      return null;
+  }
+  function clipTargetToTabIndex(clipTarget) {
+      for (var i = 0; i < CLIP_TARGETS.length; i++) {
+          if (CLIP_TARGETS[i] === clipTarget) {
+              return i;
+          }
+      }
+      return 0;
   }
   function hasEffectType(effects, targetType) {
       for (var i = 0; i < effects.length; i++) {
@@ -3596,8 +6836,8 @@ var __TonnetzUiBundle = (function (exports) {
       return false;
   }
   /**
-   * Creates a Max for Live `jsui` bridge wrapping `M4lController`, lattice hit-testing,
-   * `mgraphics` rendering, audition release task scheduling, and Max route output messages.
+   * Creates a Max for Live `jsui` bridge wrapping `M4lController`, lattice + Melody Roll
+   * hit-testing, `mgraphics` rendering, audition release task scheduling, and Max route v2 outputs.
    */
   function createTonnetzUiBridge(host) {
       if (host === void 0) { host = {}; }
@@ -3712,6 +6952,10 @@ var __TonnetzUiBundle = (function (exports) {
           emit(['oct_out', 'set', state.progression.octave + 1]);
           emit(['vel_out', 'set', state.velocity]);
           emit(['chord_out', 'set', state.activeChord.label]);
+          emit(['transpose_out', 'set', state.transpose]);
+          emit(['clip_target_out', 'set', clipTargetToTabIndex(state.clipTarget)]);
+          emit(['mute_chords_out', 'set', state.chordsMuted ? 1 : 0]);
+          emit(['mute_melody_out', 'set', state.melodyMuted ? 1 : 0]);
           if (includeMetroMs) {
               emit(['metro_ms', computeMetroMs(state.progression.bpm)]);
           }
@@ -3809,9 +7053,14 @@ var __TonnetzUiBundle = (function (exports) {
               }
               return;
           }
-          var prevLen = controller.getState().progression.steps.length;
-          var transform = computeViewportTransform(controller.getLattice(), w, h);
-          var effects = controller.handleCanvasClick(x, y, transform, regions, isDoubleClick);
+          var stateBeforeClick = controller.getState();
+          var prevLen = stateBeforeClick.progression.steps.length;
+          var totalBeatsBefore = getTotalBeats(stateBeforeClick.progression.steps);
+          var baseLowMidi = DEFAULT_MELODY_ROLL_LOW_MIDI + stateBeforeClick.melodyOctave * 12;
+          var lattice = controller.getLattice();
+          var paneLayout = computeM4lPaneLayout(lattice, w, h, stateBeforeClick.viewMode, totalBeatsBefore > 0 ? totalBeatsBefore : 8, stateBeforeClick.melodyGrid, baseLowMidi, DEFAULT_MELODY_ROLL_ROWS, DEFAULT_M4L_LAYOUT);
+          var transform = paneLayout.latticeTransform || computeViewportTransform(lattice, w, h);
+          var effects = controller.handleCanvasClick(x, y, transform, regions, isDoubleClick, paneLayout.melodyGrid);
           var nextLen = controller.getState().progression.steps.length;
           var maxVisible = getStepStripMaxVisible(w);
           if (hitAction &&
@@ -3884,9 +7133,26 @@ var __TonnetzUiBundle = (function (exports) {
           live_beat: function (beat) {
               applyEffects(controller.onLiveBeat(Number(beat)));
           },
+          live_tick16: function (tick16) {
+              applyEffects(controller.onLiveTick16(Number(tick16)));
+          },
           beat_tick: function (beatsPerTick) {
               var step = beatsPerTick !== undefined ? Number(beatsPerTick) : 1;
               applyEffects(controller.onLocalBeatTick(step));
+          },
+          tick16_step: function (ticks) {
+              var stepTicks = ticks !== undefined ? Number(ticks) : 1;
+              applyEffects(controller.onLocalTick16(stepTicks));
+          },
+          local_tick16: function (ticks) {
+              var stepTicks = ticks !== undefined ? Number(ticks) : 1;
+              applyEffects(controller.onLocalTick16(stepTicks));
+          },
+          msg_int: function (value) {
+              applyEffects(controller.onLiveBeat(Number(value)));
+          },
+          msg_float: function (value) {
+              applyEffects(controller.onLiveBeat(Number(value)));
           },
           cmd_play: function (value) {
               var current = controller.getState();
@@ -3928,6 +7194,80 @@ var __TonnetzUiBundle = (function (exports) {
           },
           cmd_velocity: function (velocity) {
               applyEffects(controller.setVelocity(Number(velocity)));
+          },
+          cmd_transpose: function (transpose) {
+              var idx = Number(transpose);
+              if (!isFinite(idx)) {
+                  return;
+              }
+              applyEffects(controller.setTranspose(Math.round(idx)));
+          },
+          cmd_view_mode: function (viewMode) {
+              var resolved = coerceViewMode(viewMode);
+              if (resolved) {
+                  applyEffects(controller.setViewMode(resolved));
+              }
+          },
+          cmd_entry_mode: function (entryMode) {
+              var resolved = coerceEntryMode(entryMode);
+              if (resolved) {
+                  applyEffects(controller.setEntryMode(resolved));
+              }
+          },
+          cmd_clip_target: function (target) {
+              var resolved = coerceClipTarget(target);
+              if (resolved) {
+                  applyEffects(controller.setClipTarget(resolved));
+              }
+          },
+          cmd_mute_chords: function (muted) {
+              if (muted === undefined) {
+                  applyEffects(controller.toggleChordsMuted());
+                  return;
+              }
+              applyEffects(controller.setChordsMuted(coerceMaxBoolean(muted)));
+          },
+          cmd_mute_melody: function (muted) {
+              if (muted === undefined) {
+                  applyEffects(controller.toggleMelodyMuted());
+                  return;
+              }
+              applyEffects(controller.setMelodyMuted(coerceMaxBoolean(muted)));
+          },
+          cmd_melody_style: function (style) {
+              var resolved = coerceMelodyStyle(style);
+              if (resolved) {
+                  applyEffects(controller.setMelodyStyle(resolved));
+              }
+          },
+          cmd_melody_grid: function (grid) {
+              var n = Number(grid);
+              if (n === 1 || n === 0.5 || n === 0.25) {
+                  applyEffects(controller.setMelodyGrid(n));
+              }
+          },
+          cmd_melody_octave: function (octave) {
+              var n = Number(octave);
+              if (isFinite(n)) {
+                  applyEffects(controller.setMelodyOctave(Math.round(n)));
+              }
+          },
+          cmd_generate_melody: function (style) {
+              var resolved = style !== undefined ? coerceMelodyStyle(style) : null;
+              applyEffects(controller.generateMelody(resolved || undefined));
+          },
+          cmd_clear_melody: function () {
+              applyEffects(controller.clearMelody());
+          },
+          cmd_insert_melody_rest: function (beats) {
+              var safeBeats = beats !== undefined ? Number(beats) : undefined;
+              applyEffects(controller.insertMelodyRest(safeBeats !== undefined && isFinite(safeBeats) ? safeBeats : undefined));
+          },
+          cmd_undo: function () {
+              applyEffects(controller.undo());
+          },
+          cmd_redo: function () {
+              applyEffects(controller.redo());
           },
           cmd_create_clip: function () {
               applyEffects(controller.triggerCreateClip());
@@ -4051,6 +7391,7 @@ var __TonnetzUiBundle = (function (exports) {
       hitTestLattice: hitTestLattice,
       findHitRegion: findHitRegion,
       computeViewportTransform: computeViewportTransform,
+      computeM4lPaneLayout: computeM4lPaneLayout,
       renderM4lLattice: renderM4lLattice,
       computeM4lLayoutRegions: computeM4lLayoutRegions,
   };
@@ -4161,8 +7502,28 @@ function live_beat(beat) {
   __getTonnetzUiBridge().live_beat(beat);
 }
 
+function live_tick16(tick16) {
+  __getTonnetzUiBridge().live_tick16(tick16);
+}
+
 function beat_tick(beats) {
   __getTonnetzUiBridge().beat_tick(beats);
+}
+
+function tick16_step(ticks) {
+  __getTonnetzUiBridge().tick16_step(ticks);
+}
+
+function local_tick16(ticks) {
+  __getTonnetzUiBridge().local_tick16(ticks);
+}
+
+function msg_int(v) {
+  __getTonnetzUiBridge().msg_int(v);
+}
+
+function msg_float(v) {
+  __getTonnetzUiBridge().msg_float(v);
 }
 
 function cmd_play(v) {
@@ -4183,6 +7544,62 @@ function cmd_octave(v) {
 
 function cmd_velocity(v) {
   __getTonnetzUiBridge().cmd_velocity(v);
+}
+
+function cmd_transpose(v) {
+  __getTonnetzUiBridge().cmd_transpose(v);
+}
+
+function cmd_view_mode(v) {
+  __getTonnetzUiBridge().cmd_view_mode(v);
+}
+
+function cmd_entry_mode(v) {
+  __getTonnetzUiBridge().cmd_entry_mode(v);
+}
+
+function cmd_clip_target(v) {
+  __getTonnetzUiBridge().cmd_clip_target(v);
+}
+
+function cmd_mute_chords(v) {
+  __getTonnetzUiBridge().cmd_mute_chords(v);
+}
+
+function cmd_mute_melody(v) {
+  __getTonnetzUiBridge().cmd_mute_melody(v);
+}
+
+function cmd_melody_style(v) {
+  __getTonnetzUiBridge().cmd_melody_style(v);
+}
+
+function cmd_melody_grid(v) {
+  __getTonnetzUiBridge().cmd_melody_grid(v);
+}
+
+function cmd_melody_octave(v) {
+  __getTonnetzUiBridge().cmd_melody_octave(v);
+}
+
+function cmd_generate_melody(style) {
+  __getTonnetzUiBridge().cmd_generate_melody(style);
+}
+
+function cmd_clear_melody() {
+  __getTonnetzUiBridge().cmd_clear_melody();
+}
+
+function cmd_insert_melody_rest(beats) {
+  __getTonnetzUiBridge().cmd_insert_melody_rest(beats);
+}
+
+function cmd_undo() {
+  __getTonnetzUiBridge().cmd_undo();
+}
+
+function cmd_redo() {
+  __getTonnetzUiBridge().cmd_redo();
 }
 
 function cmd_create_clip() {

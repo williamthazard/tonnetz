@@ -13,8 +13,12 @@ import {
   type MaxPatcherBody,
 } from '../../scripts/amxdBuilder.mjs';
 import { buildM4lArtifacts } from '../../scripts/build-m4l.mjs';
-import { encodeM4lState } from '../midi/progressionCodec';
-import { buildTonnetzLattice } from '../music/tonnetz';
+import {
+  encodeM4lState,
+  encodeUtf8,
+  toBase64UrlBytes,
+} from '../midi/progressionCodec';
+import { buildTonnetzLattice, voiceMelodyNote } from '../music/tonnetz';
 import { computeViewportTransform, latticeToScreen } from './hitTest';
 
 const CURRENT_DIR = path.dirname(fileURLToPath(import.meta.url));
@@ -148,6 +152,12 @@ describe('M4L reproducible build, .amxd binary integrity, and ES5 sandbox', () =
     expect(diskUi).toBe(runA.uiCode);
     expect(diskLom).toBe(runA.lomCode);
     expect(diskReadme).toBe(runA.readme);
+
+    // README documents v2 features cleanly
+    expect(diskReadme).toContain('Key Transpose');
+    expect(diskReadme).toContain('0.25');
+    expect(diskReadme).toContain('Melody');
+    expect(diskReadme).toContain('Clip Target');
   });
 
   it('encodes Tonnetz Studio.amxd with strict RIFF headers (ampf/mmmm, meta=7, ptch=jsonLen) and rejects corrupt buffers', () => {
@@ -222,7 +232,7 @@ describe('M4L reproducible build, .amxd binary integrity, and ES5 sandbox', () =
     expect(badOutletRes.ok).toBe(false);
     expect(badOutletRes.errors.length).toBeGreaterThan(0);
 
-    // Negative test 3: presentation control exceeding 169px height
+    // Negative test 3: presentation control exceeding 480x169 bounds
     const overflowPatcher = buildTonnetzPatcherJson();
     overflowPatcher.patcher.boxes.push({
       box: {
@@ -240,21 +250,51 @@ describe('M4L reproducible build, .amxd binary integrity, and ES5 sandbox', () =
     expect(overflowRes.ok).toBe(false);
     expect(overflowRes.errors.length).toBeGreaterThan(0);
 
+    const wideOverflowPatcher = buildTonnetzPatcherJson();
+    wideOverflowPatcher.patcher.boxes.push({
+      box: {
+        id: 'obj-wide-overflow-test',
+        maxclass: 'live.comment',
+        text: 'Too wide',
+        numinlets: 1,
+        numoutlets: 0,
+        patching_rect: [0, 0, 100, 20],
+        presentation: 1,
+        presentation_rect: [430, 10, 60, 20],
+      },
+    });
+    const wideOverflowRes = validatePatcherIntegrity(wideOverflowPatcher);
+    expect(wideOverflowRes.ok).toBe(false);
+    expect(wideOverflowRes.errors.length).toBeGreaterThan(0);
+
     // Independent structural wiring verification on the actual .amxd patcher
     const root = patcherJson.patcher;
     expect(root.openinpresentation).toBe(1);
-    expect(root.devicewidth).toBe(420);
+    expect(root.devicewidth).toBe(480);
 
     const presentationBoxes = collectBoxesByPredicate(root, (b) => b.presentation === 1);
-    expect(presentationBoxes.length).toBeGreaterThanOrEqual(10);
+    expect(presentationBoxes.length).toBeGreaterThanOrEqual(16);
     for (let i = 0; i < presentationBoxes.length; i++) {
       const rect = presentationBoxes[i].presentation_rect;
       expect(Array.isArray(rect)).toBe(true);
       expect(rect!.length).toBe(4);
       expect(rect![0]).toBeGreaterThanOrEqual(0);
       expect(rect![1]).toBeGreaterThanOrEqual(0);
-      expect(rect![0] + rect![2]).toBeLessThanOrEqual(420);
+      expect(rect![0] + rect![2]).toBeLessThanOrEqual(480);
       expect(rect![1] + rect![3]).toBeLessThanOrEqual(169);
+
+      for (let j = i + 1; j < presentationBoxes.length; j++) {
+        const other = presentationBoxes[j].presentation_rect!;
+        const overlaps =
+          rect![0] < other[0] + other[2] &&
+          rect![0] + rect![2] > other[0] &&
+          rect![1] < other[1] + other[3] &&
+          rect![1] + rect![3] > other[1];
+        expect(
+          overlaps,
+          `Presentation rects overlap: ${presentationBoxes[i].id} and ${presentationBoxes[j].id}`
+        ).toBe(false);
+      }
     }
 
     const findObj = (textNeedle: string, maxclass?: string): MaxBoxAttributes => {
@@ -319,30 +359,152 @@ describe('M4L reproducible build, .amxd binary integrity, and ES5 sandbox', () =
       'obj-ui-sync',
       'obj-ui-octave',
       'obj-ui-velocity',
+      'obj-ui-transpose',
+      'obj-ui-clip-target',
+      'obj-ui-mute-chords',
+      'obj-ui-mute-melody',
     ]) {
-      const valueof = findById(uiId).saved_attribute_attributes?.valueof;
+      const box = findById(uiId);
+      expect(box.presentation, `${uiId} presentation`).toBe(1);
+      const valueof = box.saved_attribute_attributes?.valueof;
       expect(valueof?.parameter_invisible, `${uiId} parameter_invisible`).toBe(2);
       expect(valueof?.parameter_initial_enable, `${uiId} parameter_initial_enable`).toBe(0);
       expect(valueof?.parameter_visibility, `${uiId} parameter_visibility`).toBeUndefined();
     }
     expect(findById('obj-ui-bpm').saved_attribute_attributes?.valueof?.parameter_invisible).toBe(2);
+    const rootParams = (root as unknown as { parameters?: Record<string, unknown> }).parameters;
+    expect(rootParams).toBeDefined();
+    for (const paramKey of [
+      'obj-pattr',
+      'obj-ui-bpm',
+      'obj-ui-play',
+      'obj-ui-loop',
+      'obj-ui-sync',
+      'obj-ui-octave',
+      'obj-ui-velocity',
+      'obj-ui-transpose',
+      'obj-ui-clip-target',
+      'obj-ui-mute-chords',
+      'obj-ui-mute-melody',
+    ]) {
+      expect(rootParams?.[paramKey], `Missing root.parameters entry for ${paramKey}`).toBeDefined();
+    }
+
+    // Inline v2 controls: Key live.menu (C..B), Clip Target live.tab (All/Chords/Melody), Mute toggles, Preset
+    const transposeMenu = findById('obj-ui-transpose');
+    expect(transposeMenu.maxclass).toBe('live.menu');
+    expect(transposeMenu.saved_attribute_attributes?.valueof?.parameter_enum).toEqual([
+      'C',
+      'C#',
+      'D',
+      'Eb',
+      'E',
+      'F',
+      'F#',
+      'G',
+      'Ab',
+      'A',
+      'Bb',
+      'B',
+    ]);
+
+    const clipTargetTab = findById('obj-ui-clip-target');
+    expect(clipTargetTab.maxclass).toBe('live.tab');
+    expect(clipTargetTab.saved_attribute_attributes?.valueof?.parameter_enum).toEqual([
+      'All',
+      'Chords',
+      'Melody',
+    ]);
+
+    const muteChordsBtn = findById('obj-ui-mute-chords');
+    expect(muteChordsBtn.maxclass).toBe('live.text');
+    expect(muteChordsBtn.presentation).toBe(1);
+
+    const muteMelodyBtn = findById('obj-ui-mute-melody');
+    expect(muteMelodyBtn.maxclass).toBe('live.text');
+    expect(muteMelodyBtn.presentation).toBe(1);
+
+    const presetBtn = findById('obj-ui-preset');
+    expect(presetBtn.maxclass).toBe('live.text');
+    expect(presetBtn.presentation).toBe(1);
+
+    for (const requiredId of [
+      'obj-ui-title',
+      'obj-ui-bpm',
+      'obj-ui-chord',
+      'obj-ui-status',
+      'obj-ui-open',
+      'obj-ui-create-clip',
+      'obj-ui-panic',
+    ]) {
+      expect(findById(requiredId).presentation).toBe(1);
+    }
 
     // [live.thisdevice] has 3 outlets matching real Max for Live object
     const thisDeviceObj = findObj('live.thisdevice', 'newobj');
     expect(thisDeviceObj.numoutlets).toBe(3);
 
-    // Live observer tempo, is_playing, plugsync~, modifiers, standalone metro, LOM clip creator, pcontrol
+    // Live observer tempo, is_playing, 16th-tick plugsync~ scaling, modifiers, standalone 16th metro, LOM clip creator, pcontrol
     const obsTempoPrepend = findObj('prepend live_tempo', 'newobj');
     const obsPlayChange = findObj('change', 'newobj');
     const obsPlayTbi = findObj('t b i', 'newobj');
     const obsPlayPrepend = findObj('prepend live_playing', 'newobj');
+    const tickMulObj = findObj('* 4.', 'newobj');
     const beatIntObj = findObj('int', 'newobj');
     const beatChangeObj = findObj('change -1', 'newobj');
-    const beatPrependObj = findObj('prepend live_beat', 'newobj');
+    const resetBeatChgMsg = collectBoxesByPredicate(
+      root,
+      (b) => b.maxclass === 'message' && b.text === 'set -1'
+    )[0];
+    const tickPrependObj = findObj('prepend live_tick16', 'newobj');
     const shiftChangeObj = findObj('change 0', 'newobj');
     const shiftPrependObj = findObj('prepend shift', 'newobj');
-    const metroObj = findObj('metro 600', 'newobj');
-    const beatTickMsg = findObj('beat_tick', 'message');
+    const metroObj = collectBoxesByPredicate(
+      root,
+      (b) => b.maxclass === 'newobj' && typeof b.text === 'string' && b.text.startsWith('metro ')
+    )[0];
+    expect(metroObj).toBeDefined();
+    const tick16StepMsg = findObj('tick16_step', 'message');
+    const mainRoute = findById('obj-main-route');
+    const expectedRouteSelectors = [
+      'note',
+      'panic',
+      'clip_create',
+      'state_out',
+      'status',
+      'bpm_out',
+      'loop_out',
+      'sync_out',
+      'play_out',
+      'oct_out',
+      'vel_out',
+      'chord_out',
+      'transpose_out',
+      'clip_target_out',
+      'mute_chords_out',
+      'mute_melody_out',
+      'metro_ms',
+      'metro_out',
+    ];
+    expect(mainRoute.text).toBe(`route ${expectedRouteSelectors.join(' ')}`);
+    expect(mainRoute.numoutlets).toBe(expectedRouteSelectors.length + 1);
+
+    // Ensure old beat-only bottleneck objects are cleanly replaced
+    expect(
+      collectBoxesByPredicate(
+        root,
+        (b) =>
+          typeof b.text === 'string' &&
+          (b.text.includes('live_beat') || b.text.includes('beat_tick'))
+      )
+    ).toHaveLength(0);
+
+    const prepTranspose = findObj('prepend cmd_transpose', 'newobj');
+    const prepClipTarget = findObj('prepend cmd_clip_target', 'newobj');
+    const prepMuteChords = findObj('prepend cmd_mute_chords', 'newobj');
+    const prepMuteMelody = findObj('prepend cmd_mute_melody', 'newobj');
+    const presetMsg = findObj('cmd_preset 1', 'message');
+
     const openBtn = collectBoxesByPredicate(
       root,
       (b) => b.maxclass === 'live.text' && b.text === 'Open Lattice'
@@ -367,18 +529,53 @@ describe('M4L reproducible build, .amxd binary integrity, and ES5 sandbox', () =
     expect(hasEdge(root, obsPlayTbi.id, 1, obsPlayPrepend.id, 0)).toBe(true);
     expect(hasEdge(root, obsPlayPrepend.id, 0, subpatcherBox.id, 1)).toBe(true);
 
-    expect(hasEdge(root, plugsync.id, 6, beatIntObj.id, 0)).toBe(true);
+    // 16th-tick [plugsync~] scaling: outlet 6 -> [* 4.] -> [int] -> [change -1] -> [prepend live_tick16]
+    expect(hasEdge(root, plugsync.id, 6, tickMulObj.id, 0)).toBe(true);
+    expect(hasEdge(root, tickMulObj.id, 0, beatIntObj.id, 0)).toBe(true);
     expect(hasEdge(root, beatIntObj.id, 0, beatChangeObj.id, 0)).toBe(true);
-    expect(hasEdge(root, beatChangeObj.id, 0, beatPrependObj.id, 0)).toBe(true);
-    expect(hasEdge(root, beatPrependObj.id, 0, subpatcherBox.id, 1)).toBe(true);
+    expect(hasEdge(root, resetBeatChgMsg.id, 0, beatChangeObj.id, 0)).toBe(true);
+    expect(hasEdge(root, beatChangeObj.id, 0, tickPrependObj.id, 0)).toBe(true);
+    expect(hasEdge(root, tickPrependObj.id, 0, subpatcherBox.id, 1)).toBe(true);
 
     expect(hasEdge(root, qmetroObj.id, 0, modifiersObj.id, 0)).toBe(true);
     expect(hasEdge(root, modifiersObj.id, 0, shiftChangeObj.id, 0)).toBe(true);
     expect(hasEdge(root, shiftChangeObj.id, 0, shiftPrependObj.id, 0)).toBe(true);
     expect(hasEdge(root, shiftPrependObj.id, 0, subpatcherBox.id, 1)).toBe(true);
 
-    expect(hasEdge(root, metroObj.id, 0, beatTickMsg.id, 0)).toBe(true);
-    expect(hasEdge(root, beatTickMsg.id, 0, subpatcherBox.id, 1)).toBe(true);
+    expect(hasEdge(root, metroObj.id, 0, tick16StepMsg.id, 0)).toBe(true);
+    expect(hasEdge(root, tick16StepMsg.id, 0, subpatcherBox.id, 1)).toBe(true);
+
+    // New inline UI <-> subpatcher & main-route wiring (direct 'set' outputs without redundant prepend set)
+    expect(hasEdge(root, transposeMenu.id, 0, prepTranspose.id, 0)).toBe(true);
+    expect(hasEdge(root, prepTranspose.id, 0, subpatcherBox.id, 1)).toBe(true);
+    expect(hasEdge(root, clipTargetTab.id, 0, prepClipTarget.id, 0)).toBe(true);
+    expect(hasEdge(root, prepClipTarget.id, 0, subpatcherBox.id, 1)).toBe(true);
+    expect(hasEdge(root, muteChordsBtn.id, 0, prepMuteChords.id, 0)).toBe(true);
+    expect(hasEdge(root, prepMuteChords.id, 0, subpatcherBox.id, 1)).toBe(true);
+    expect(hasEdge(root, muteMelodyBtn.id, 0, prepMuteMelody.id, 0)).toBe(true);
+    expect(hasEdge(root, prepMuteMelody.id, 0, subpatcherBox.id, 1)).toBe(true);
+    expect(hasEdge(root, presetBtn.id, 0, presetMsg.id, 0)).toBe(true);
+    expect(hasEdge(root, presetMsg.id, 0, subpatcherBox.id, 1)).toBe(true);
+
+    expect(hasEdge(root, mainRoute.id, 12, transposeMenu.id, 0)).toBe(true);
+    expect(hasEdge(root, mainRoute.id, 13, clipTargetTab.id, 0)).toBe(true);
+    expect(hasEdge(root, mainRoute.id, 14, muteChordsBtn.id, 0)).toBe(true);
+    expect(hasEdge(root, mainRoute.id, 15, muteMelodyBtn.id, 0)).toBe(true);
+    expect(hasEdge(root, mainRoute.id, 16, metroObj.id, 1)).toBe(true);
+    expect(hasEdge(root, mainRoute.id, 17, metroObj.id, 0)).toBe(true);
+
+    // Zero orphan/unwired non-comment boxes in root patcher
+    const connectedRootIds = new Set<string>();
+    for (let i = 0; i < root.lines.length; i++) {
+      connectedRootIds.add(root.lines[i].patchline.source[0]);
+      connectedRootIds.add(root.lines[i].patchline.destination[0]);
+    }
+    for (let i = 0; i < root.boxes.length; i++) {
+      const box = root.boxes[i].box;
+      if (box.maxclass !== 'live.comment') {
+        expect(connectedRootIds.has(box.id), `Orphan/unwired root box: ${box.id}`).toBe(true);
+      }
+    }
 
     expect(hasEdge(root, clipPrepend.id, 0, lomJs.id, 0)).toBe(true);
     expect(hasEdge(root, lomJs.id, 0, lomRoute.id, 0)).toBe(true);
@@ -653,11 +850,70 @@ describe('M4L reproducible build, .amxd binary integrity, and ES5 sandbox', () =
 
     expect(callUi('hittest', 10, 10)).toBe(1);
 
-    // Loadbang syncs controls + redraws
+    // Every v1 + v2 Max global wrapper must be exposed at top-level
+    const requiredGlobalWrappers = [
+      'paint',
+      'onclick',
+      'ondblclick',
+      'onidle',
+      'onidleout',
+      'onresize',
+      'hittest',
+      'loadbang',
+      'shift',
+      'live_tempo',
+      'live_playing',
+      'live_beat',
+      'live_tick16',
+      'beat_tick',
+      'tick16_step',
+      'local_tick16',
+      'msg_int',
+      'msg_float',
+      'cmd_play',
+      'cmd_loop',
+      'cmd_sync',
+      'cmd_octave',
+      'cmd_velocity',
+      'cmd_transpose',
+      'cmd_view_mode',
+      'cmd_entry_mode',
+      'cmd_clip_target',
+      'cmd_mute_chords',
+      'cmd_mute_melody',
+      'cmd_melody_style',
+      'cmd_melody_grid',
+      'cmd_melody_octave',
+      'cmd_generate_melody',
+      'cmd_clear_melody',
+      'cmd_insert_melody_rest',
+      'cmd_undo',
+      'cmd_redo',
+      'cmd_create_clip',
+      'cmd_panic',
+      'cmd_add',
+      'cmd_audition',
+      'cmd_clear',
+      'cmd_preset',
+      'cmd_clear_progression',
+      'restore_state',
+      'set_status',
+      'sync_window',
+    ];
+    for (const fnName of requiredGlobalWrappers) {
+      expect(typeof uiContext[fnName], `Missing global Max wrapper ${fnName}()`).toBe('function');
+    }
+
+    // Loadbang syncs v1 + v2 controls + 16th-note metro_ms + redraws
     uiOutlets.length = 0;
     callUi('loadbang');
     expect(uiOutlets).toContainEqual([0, ['bpm_out', 96]]);
     expect(uiOutlets).toContainEqual([0, ['sync_out', 'set', 1]]);
+    expect(uiOutlets).toContainEqual([0, ['transpose_out', 'set', 0]]);
+    expect(uiOutlets).toContainEqual([0, ['clip_target_out', 'set', 0]]);
+    expect(uiOutlets).toContainEqual([0, ['mute_chords_out', 'set', 0]]);
+    expect(uiOutlets).toContainEqual([0, ['mute_melody_out', 'set', 0]]);
+    expect(uiOutlets).toContainEqual([0, ['metro_ms', 156]]);
     expect(redrawCount).toBeGreaterThan(0);
 
     // Startup cmd_play(0) while synced and empty/uninitialized pattr restore_state do not clobber status
@@ -759,11 +1015,11 @@ describe('M4L reproducible build, .amxd binary integrity, and ES5 sandbox', () =
     callUi('cmd_play', 1);
     uiOutlets.length = 0;
     callUi('live_tempo', 150);
-    expect(uiOutlets).toContainEqual([0, ['metro_ms', 400]]);
+    expect(uiOutlets).toContainEqual([0, ['metro_ms', 100]]);
     expect(uiOutlets.some(([, m]) => Array.isArray(m) && m[0] === 'metro_out')).toBe(false);
 
     uiOutlets.length = 0;
-    callUi('beat_tick', 1);
+    callUi('tick16_step');
     expect(uiOutlets.some(([, m]) => Array.isArray(m) && m[0] === 'note' && Number(m[2]) > 0)).toBe(
       true
     );
@@ -772,33 +1028,38 @@ describe('M4L reproducible build, .amxd binary integrity, and ES5 sandbox', () =
     callUi('cmd_panic');
     expect(uiOutlets).toContainEqual([0, ['panic', 1]]);
 
-    const encodedBlob = encodeM4lState({
-      version: 1,
-      progression: {
-        id: 'vm-restored',
-        name: 'VM Restored',
-        bpm: 110,
-        octave: 0,
-        steps: [
-          {
-            id: 'vm-s0',
-            beats: 2,
-            targets: [
-              { kind: 'triangle', u: 0, v: 1, quality: 'm' },
-              { kind: 'triangle', u: 0, v: 0, quality: 'M' },
-            ],
-          },
-        ],
-      },
-      velocity: 102,
-      loop: false,
-      transportSync: true,
-    });
+    // 1a. Backwards-compatible legacy v: 1 pattr blob restore
+    const v1WireBlob = toBase64UrlBytes(
+      encodeUtf8(
+        JSON.stringify({
+          v: 1,
+          id: 'vm-restored',
+          n: 'VM Restored',
+          b: 110,
+          o: 0,
+          s: [
+            {
+              i: 'vm-s0',
+              d: 2,
+              t: [
+                ['t', 0, 1, 'm'],
+                ['t', 0, 0, 'M'],
+              ],
+            },
+          ],
+          vel: 102,
+          lp: false,
+          ts: true,
+        })
+      )
+    );
     uiOutlets.length = 0;
-    callUi('restore_state', encodedBlob);
+    callUi('restore_state', v1WireBlob);
+    expect(uiOutlets.some(([, m]) => Array.isArray(m) && m[0] === 'state_out')).toBe(false);
     expect(uiOutlets).toContainEqual([0, ['vel_out', 'set', 102]]);
     expect(uiOutlets).toContainEqual([0, ['loop_out', 'set', 0]]);
     expect(uiOutlets).toContainEqual([0, ['chord_out', 'set', 'Cmaj7/E']]);
+    expect(uiOutlets).toContainEqual([0, ['transpose_out', 'set', 0]]);
 
     uiOutlets.length = 0;
     callUi('cmd_create_clip');
@@ -808,11 +1069,132 @@ describe('M4L reproducible build, .amxd binary integrity, and ES5 sandbox', () =
     expect(clipMsg).toBeDefined();
     const rawClipJson = String((clipMsg![1] as unknown[])[1]);
 
+    // 1b. Full v2 workflow in stripped ES5 VM: v2 blob round-trip, transpose(7), Split/Melody views, Generate, live_tick16 fractional timing, Clip Target('melody')
+    const v2Blob = encodeM4lState({
+      version: 2,
+      progression: {
+        id: 'vm-v2-frac',
+        name: 'VM V2 Fractional',
+        bpm: 120,
+        octave: 0,
+        transpose: 0,
+        steps: [
+          {
+            id: 'v2-s0',
+            beats: 1.5,
+            targets: [{ kind: 'triangle', u: 0, v: 0, quality: 'M' }],
+          },
+          {
+            id: 'v2-s1',
+            beats: 0.75,
+            targets: [{ kind: 'triangle', u: -1, v: 0, quality: 'M' }],
+          },
+        ],
+        melody: [{ id: 'v2-m0', startBeat: 0, durationBeats: 0.75, midi: 72 }],
+      },
+      velocity: 100,
+      loop: true,
+      transportSync: true,
+      clipTarget: 'all',
+      chordsMuted: false,
+      melodyMuted: false,
+    });
+
+    uiOutlets.length = 0;
+    callUi('restore_state', v2Blob);
+    expect(uiOutlets.some(([, m]) => Array.isArray(m) && m[0] === 'state_out')).toBe(false);
+    expect(uiOutlets).toContainEqual([0, ['vel_out', 'set', 100]]);
+    expect(uiOutlets).toContainEqual([0, ['metro_ms', 125]]);
+    expect(uiOutlets).toContainEqual([0, ['chord_out', 'set', 'C']]);
+
+    uiOutlets.length = 0;
+    callUi('cmd_transpose', 7); // Key G
+    expect(uiOutlets).toContainEqual([0, ['transpose_out', 'set', 7]]);
+    expect(uiOutlets).toContainEqual([0, ['chord_out', 'set', 'G']]);
+    expect(uiOutlets.some(([, m]) => Array.isArray(m) && m[0] === 'state_out')).toBe(true);
+
+    callUi('cmd_view_mode', 'split');
+    callUi('paint');
+    callUi('cmd_view_mode', 'melody');
+    callUi('paint');
+    callUi('cmd_entry_mode', 'melody');
+    callUi('cmd_melody_style', 'lyrical');
+    callUi('cmd_melody_grid', 0.25);
+    callUi('cmd_melody_octave', 0);
+    callUi('cmd_insert_melody_rest');
+    callUi('cmd_clear_melody');
+    callUi('cmd_undo');
+    callUi('cmd_redo');
+    callUi('cmd_undo');
+
+    callUi('cmd_generate_melody');
+
+    // Fractional 16th-tick playback in Key G: step 0 = 1.5b (ticks 0..5 -> G [55,59,62]), step 1 = 0.75b (ticks 6..8 -> C [60,64,67])
+    callUi('live_playing', 1);
+    uiOutlets.length = 0;
+    callUi('live_tick16', 0);
+    expect(uiOutlets).toContainEqual([0, ['note', 55, 100]]);
+    expect(uiOutlets).toContainEqual([0, ['note', 59, 100]]);
+    expect(uiOutlets).toContainEqual([0, ['note', 62, 100]]);
+
+    uiOutlets.length = 0;
+    callUi('live_tick16', 3); // 0.75b (still step 0)
+    expect(uiOutlets).not.toContainEqual([0, ['note', 55, 0]]);
+
+    uiOutlets.length = 0;
+    callUi('live_tick16', 6); // 1.5b -> exact fractional boundary to step 1 (C [60,64,67] in Key G!)
+    expect(uiOutlets).toContainEqual([0, ['note', 55, 0]]);
+    expect(uiOutlets).toContainEqual([0, ['note', 60, 100]]);
+    expect(uiOutlets).toContainEqual([0, ['note', 64, 100]]);
+    expect(uiOutlets).toContainEqual([0, ['note', 67, 100]]);
+
+    callUi('msg_int', 0);
+    callUi('msg_float', 1.5);
+    callUi('live_playing', 0);
+
+    // Standalone 16th-note local_tick16 & mute toggles
+    callUi('cmd_sync', 0);
+    callUi('cmd_play', 1);
+    uiOutlets.length = 0;
+    callUi('local_tick16');
+    expect(uiOutlets).toContainEqual([0, ['note', 55, 100]]);
+    callUi('cmd_mute_chords', 1);
+    expect(uiOutlets).toContainEqual([0, ['mute_chords_out', 'set', 1]]);
+    expect(uiOutlets).toContainEqual([0, ['note', 55, 0]]);
+    callUi('cmd_mute_melody', 1);
+    expect(uiOutlets).toContainEqual([0, ['mute_melody_out', 'set', 1]]);
+    callUi('cmd_mute_chords', 0);
+    callUi('cmd_mute_melody', 0);
+    callUi('cmd_play', 0);
+    callUi('cmd_sync', 1);
+
+    // Clip Target 'melody' -> emits melody-only clip payload in Key G
+    uiOutlets.length = 0;
+    callUi('cmd_clip_target', 'melody');
+    expect(uiOutlets).toContainEqual([0, ['clip_target_out', 'set', 2]]);
+    callUi('cmd_create_clip');
+    const v2ClipMsg = uiOutlets.find(
+      ([, m]) => Array.isArray(m) && m[0] === 'clip_create'
+    );
+    expect(v2ClipMsg).toBeDefined();
+    const rawV2ClipJson = String((v2ClipMsg![1] as unknown[])[1]);
+    const parsedV2Clip = JSON.parse(rawV2ClipJson) as {
+      clipName: string;
+      totalBeats: number;
+      clipTarget: string;
+      notes: Array<{ pitch: number; startBeat: number; durationBeats: number; stepIndex: number }>;
+    };
+    expect(parsedV2Clip.clipTarget).toBe('melody');
+    expect(parsedV2Clip.totalBeats).toBe(2.25);
+    expect(parsedV2Clip.notes.length).toBeGreaterThan(0);
+    expect(parsedV2Clip.notes.every((n) => n.stepIndex === -1)).toBe(true);
+
     // --- 2. Stripped ES5 VM for tonnetz-lom.js ---
     const lomOutlets: Array<[number, unknown]> = [];
     const createClipCalls: number[] = [];
     const setNameCalls: Array<[string, unknown]> = [];
     const addNotesPayloads: Array<{ notes: Array<Record<string, unknown>> }> = [];
+    const occupiedSlots = new Set<number>([0]);
 
     function MockLiveAPI(
       this: {
@@ -834,24 +1216,15 @@ describe('M4L reproducible build, .amxd binary integrity, and ES5 sandbox', () =
           return prop === 'has_midi_input' ? [1] : [0];
         };
         this.getcount = function (prop: string) {
-          return prop === 'clip_slots' ? 2 : 0;
+          return prop === 'clip_slots' ? 3 : 0;
         };
         this.set = function () {};
         this.call = function () {};
-      } else if (apiPath === 'this_device canonical_parent clip_slots 0') {
-        this.id = 21;
+      } else if (apiPath.startsWith('this_device canonical_parent clip_slots ') && !apiPath.endsWith(' clip')) {
+        const slotIdx = Number(apiPath.slice('this_device canonical_parent clip_slots '.length));
+        this.id = 21 + slotIdx;
         this.get = function () {
-          return [1]; // slot 0 occupied
-        };
-        this.getcount = function () {
-          return 0;
-        };
-        this.set = function () {};
-        this.call = function () {};
-      } else if (apiPath === 'this_device canonical_parent clip_slots 1') {
-        this.id = 22;
-        this.get = function () {
-          return [0]; // slot 1 empty
+          return [occupiedSlots.has(slotIdx) ? 1 : 0];
         };
         this.getcount = function () {
           return 0;
@@ -859,10 +1232,11 @@ describe('M4L reproducible build, .amxd binary integrity, and ES5 sandbox', () =
         this.set = function () {};
         this.call = function (method: string, arg: unknown) {
           if (method === 'create_clip') {
+            occupiedSlots.add(slotIdx);
             createClipCalls.push(Number(arg));
           }
         };
-      } else if (apiPath === 'this_device canonical_parent clip_slots 1 clip') {
+      } else if (apiPath.endsWith(' clip')) {
         this.id = 31;
         this.get = function () {
           return [0];
@@ -959,10 +1333,31 @@ describe('M4L reproducible build, .amxd binary integrity, and ES5 sandbox', () =
     }
     expect(lomOutlets).toEqual([[0, ['status', lomResult.message]]]);
 
+    // Verify v2 G-transposed fractional melody clip through tonnetz-lom.js
+    const lomV2Result = createClipJsonFn(rawV2ClipJson);
+    expect(lomV2Result.ok).toBe(true);
+    expect(lomV2Result.slotIndex).toBe(2);
+    expect(createClipCalls).toEqual([2, 2.25]);
+    expect(setNameCalls).toEqual([
+      ['name', 'VM Restored'],
+      ['name', 'VM V2 Fractional (Melody)'],
+    ]);
+    expect(addNotesPayloads).toHaveLength(2);
+    expect(addNotesPayloads[1].notes.length).toBe(parsedV2Clip.notes.length);
+    for (let i = 0; i < addNotesPayloads[1].notes.length; i++) {
+      expect('note_id' in addNotesPayloads[1].notes[i]).toBe(false);
+      expect(addNotesPayloads[1].notes[i].pitch).toBe(parsedV2Clip.notes[i].pitch);
+      expect(addNotesPayloads[1].notes[i].start_time).toBe(parsedV2Clip.notes[i].startBeat);
+      expect(addNotesPayloads[1].notes[i].duration).toBe(parsedV2Clip.notes[i].durationBeats);
+    }
+
+    // Also verify voiceMelodyNote transpose invariance check in test output
+    expect(voiceMelodyNote(72, 7, 0)).toBe(67);
+
     // Check set_status handler round-trip back on uiContext
     uiOutlets.length = 0;
-    callUi('set_status', lomResult.message);
-    expect(uiOutlets).toContainEqual([0, ['status', lomResult.message]]);
+    callUi('set_status', lomV2Result.message);
+    expect(uiOutlets).toContainEqual([0, ['status', lomV2Result.message]]);
     expect(uiPosts).toEqual([]);
   });
 });
