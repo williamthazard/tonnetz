@@ -452,4 +452,157 @@ describe('ProgressionScheduler', () => {
     expect(fake.scheduled).toHaveLength(2);
     expect(fake.scheduled[1].midiNotes).toEqual([72]);
   });
+
+  it('schedules newly added Cycle 0 melody notes via updateConfig after nextMelodyCycle wrapped to 1 without duplicating Cycle 1 beat 0', () => {
+    const fake = createFakeSynth();
+    const scheduler = new ProgressionScheduler(fake.synth);
+    const fourBeatSteps: ProgressionStep[] = [
+      { id: 's1', beats: 2, targets: [{ kind: 'triangle', u: 0, v: 0, quality: 'M' }] },
+      { id: 's2', beats: 2, targets: [{ kind: 'triangle', u: 1, v: 0, quality: 'M' }] },
+    ];
+    const initialMelody: MelodyNote[] = [
+      { id: 'm0', startBeat: 0, durationBeats: 0.5, midi: 72 },
+    ];
+
+    // 120 BPM => 0.5s/beat, 4 beats = 2.0s per cycle
+    scheduler.start(
+      fourBeatSteps,
+      { bpm: 120, loop: true, octave: 0, melody: initialMelody },
+      { onStepChange: vi.fn(), onStop: vi.fn() }
+    );
+
+    // Beat 0 of Cycle 0 scheduled at 0.02s; nextMelodyCycle has already wrapped to 1
+    expect(fake.scheduledMelody).toHaveLength(1);
+    expect(fake.scheduledMelody[0].startTime).toBeCloseTo(0.02, 5);
+
+    // Mid-Cycle 0 (beat 0.96), add a note at beat 2
+    fake.setTime(0.5);
+    vi.advanceTimersByTime(30);
+    scheduler.updateConfig({
+      bpm: 120,
+      loop: true,
+      octave: 0,
+      melody: [
+        { id: 'm0', startBeat: 0, durationBeats: 0.5, midi: 72 },
+        { id: 'm1', startBeat: 2, durationBeats: 0.5, midi: 76 },
+      ],
+    });
+
+    // Lookahead reaches beat 2 of Cycle 0 (1.02s)
+    fake.setTime(0.95);
+    vi.advanceTimersByTime(30);
+    expect(fake.scheduledMelody).toHaveLength(2);
+    expect(fake.scheduledMelody[1].midi).toBe(76);
+    expect(fake.scheduledMelody[1].startTime).toBeCloseTo(1.02, 5);
+
+    // Lookahead reaches beat 0 of Cycle 1 (2.02s) -> fires once, no duplicate
+    fake.setTime(1.95);
+    vi.advanceTimersByTime(30);
+    expect(fake.scheduledMelody).toHaveLength(3);
+    expect(fake.scheduledMelody[2].midi).toBe(72);
+    expect(fake.scheduledMelody[2].startTime).toBeCloseTo(2.02, 5);
+
+    // Lookahead reaches beat 2 of Cycle 1 (3.02s)
+    fake.setTime(2.95);
+    vi.advanceTimersByTime(30);
+    expect(fake.scheduledMelody).toHaveLength(4);
+    expect(fake.scheduledMelody[3].midi).toBe(76);
+    expect(fake.scheduledMelody[3].startTime).toBeCloseTo(3.02, 5);
+  });
+
+  it('does not duplicate already-scheduled Cycle 1 downbeat when updateConfig edits melody while Cycle 0 playhead is near wrap', () => {
+    const fake = createFakeSynth();
+    const scheduler = new ProgressionScheduler(fake.synth);
+    const fourBeatSteps: ProgressionStep[] = [
+      { id: 's1', beats: 2, targets: [{ kind: 'triangle', u: 0, v: 0, quality: 'M' }] },
+      { id: 's2', beats: 2, targets: [{ kind: 'triangle', u: 1, v: 0, quality: 'M' }] },
+    ];
+    const initialMelody: MelodyNote[] = [
+      { id: 'm0', startBeat: 0, durationBeats: 0.5, midi: 72 },
+    ];
+
+    scheduler.start(
+      fourBeatSteps,
+      { bpm: 120, loop: true, octave: 0, melody: initialMelody },
+      { onStepChange: vi.fn(), onStop: vi.fn() }
+    );
+
+    // Beat 0 of Cycle 0 scheduled at 0.02s; advance to t=0.95 to schedule step 1 (1.02s) without stall resync
+    expect(fake.scheduledMelody).toHaveLength(1);
+    fake.setTime(0.95);
+    vi.advanceTimersByTime(30);
+    expect(fake.scheduled).toHaveLength(2);
+
+    // At t=1.95 (beat 3.86, still activeCycle=0), Cycle 1 beat 0 (2.02s) enters lookahead and is scheduled
+    fake.setTime(1.95);
+    vi.advanceTimersByTime(30);
+    expect(fake.scheduledMelody).toHaveLength(2);
+    expect(fake.scheduledMelody[1].startTime).toBeCloseTo(2.02, 5);
+
+    // Edit melody while activeCycle is still 0 and Cycle 1 beat 0 is already scheduled
+    scheduler.updateConfig({
+      bpm: 120,
+      loop: true,
+      octave: 0,
+      melody: [
+        { id: 'm0', startBeat: 0, durationBeats: 0.5, midi: 72 },
+        { id: 'm1', startBeat: 2, durationBeats: 0.5, midi: 76 },
+      ],
+    });
+
+    // Advance past Cycle 1 downbeat -> beat 0 of Cycle 1 must NOT be duplicated
+    fake.setTime(2.05);
+    vi.advanceTimersByTime(30);
+    expect(fake.scheduledMelody).toHaveLength(2);
+
+    // Beat 2 of Cycle 1 (3.02s) and beat 0 of Cycle 2 (4.02s) schedule normally
+    fake.setTime(2.95);
+    vi.advanceTimersByTime(30);
+    expect(fake.scheduledMelody).toHaveLength(3);
+    expect(fake.scheduledMelody[2].midi).toBe(76);
+    expect(fake.scheduledMelody[2].startTime).toBeCloseTo(3.02, 5);
+
+    fake.setTime(3.95);
+    vi.advanceTimersByTime(30);
+    expect(fake.scheduledMelody).toHaveLength(4);
+    expect(fake.scheduledMelody[3].midi).toBe(72);
+    expect(fake.scheduledMelody[3].startTime).toBeCloseTo(4.02, 5);
+  });
+
+  it('skips melody scheduling when a stalled non-looping tick arrives at or after sequenceEndTime while still draining visualQueue and stopping', () => {
+    const fake = createFakeSynth();
+    const scheduler = new ProgressionScheduler(fake.synth);
+    const stepChanges: Array<number | null> = [];
+    const onStop = vi.fn();
+    const melody: MelodyNote[] = [
+      { id: 'm0', startBeat: 0, durationBeats: 0.5, midi: 72 },
+      { id: 'm1', startBeat: 2, durationBeats: 0.5, midi: 74 },
+    ];
+
+    // TWO_STEPS = 3 beats; 120 BPM => 0.5s/beat; sequenceEndTime = 1.52s
+    scheduler.start(
+      TWO_STEPS,
+      { bpm: 120, loop: false, octave: 0, melody },
+      { onStepChange: (i) => stepChanges.push(i), onStop }
+    );
+    expect(fake.scheduledMelody).toHaveLength(1);
+    expect(stepChanges).toEqual([0]);
+
+    // At t=0.45, step 1 (0.52s) schedules and sets sequenceEndBeat=3, while m1 (1.02s) is outside lookahead (0.55s)
+    fake.setTime(0.45);
+    vi.advanceTimersByTime(30);
+    expect(fake.scheduled).toHaveLength(2);
+    expect(fake.scheduledMelody).toHaveLength(1);
+    expect(stepChanges).toEqual([0]);
+
+    // Stalled tick jumps past sequenceEndTime (1.52s)
+    fake.setTime(1.6);
+    vi.advanceTimersByTime(30);
+
+    expect(fake.synth.scheduleMelodyNote).toHaveBeenCalledTimes(1);
+    expect(fake.scheduledMelody).toHaveLength(1);
+    expect(stepChanges).toEqual([0, 1, null]);
+    expect(scheduler.isRunning()).toBe(false);
+    expect(onStop).toHaveBeenCalledTimes(1);
+  });
 });
