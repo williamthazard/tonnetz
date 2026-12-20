@@ -1,8 +1,11 @@
 import {
+  type MidiNoteEvent,
+  buildMelodyNoteEvents,
   buildProgressionNoteEvents,
   buildStepBeatRanges,
   getTotalBeats,
 } from '../music/noteEvents';
+import { normalizeTranspose } from '../music/tonnetz';
 import type { Progression } from '../music/types';
 import { encodeUtf8 } from './progressionCodec';
 
@@ -11,6 +14,8 @@ export const MIDI_TPQN = 480;
 const MAX_VLQ_VALUE = 0x0fffffff;
 const DEFAULT_MIDI_FILENAME = 'tonnetz-progression.mid';
 const DEFAULT_TRACK_NAME = 'Tonnetz Progression';
+const DEFAULT_MELODY_TRACK_NAME = 'Melody';
+const DEFAULT_MELODY_CHANNEL = 2;
 
 const EVENT_ORDER = {
   trackName: 0,
@@ -23,6 +28,9 @@ const EVENT_ORDER = {
 export interface EncodeMidiOptions {
   velocity?: number;
   channel?: number;
+  melodyChannel?: number | null;
+  melodyVelocity?: number;
+  includeMelody?: boolean;
 }
 
 export interface DownloadMidiOptions extends EncodeMidiOptions {
@@ -63,6 +71,19 @@ function clampChannelIndex(channel?: number): number {
   return rounded - 1;
 }
 
+function resolveMelodyChannelIndex(
+  chordChannelIndex: number,
+  melodyChannel?: number | null
+): number {
+  if (melodyChannel === null) {
+    return chordChannelIndex;
+  }
+  if (typeof melodyChannel === 'number' && isFinite(melodyChannel)) {
+    return clampChannelIndex(melodyChannel);
+  }
+  return clampChannelIndex(DEFAULT_MELODY_CHANNEL);
+}
+
 function writeAscii(out: Uint8Array, offset: number, text: string): number {
   for (let i = 0; i < text.length; i++) {
     out[offset + i] = text.charCodeAt(i) & 0xff;
@@ -92,6 +113,89 @@ function makeMetaEventBytes(metaType: number, payload: Uint8Array | readonly num
   return bytes;
 }
 
+function appendNoteEvents(
+  events: ScheduledTrackEvent[],
+  noteEvents: readonly MidiNoteEvent[],
+  channelIndex: number,
+  nextSeq: () => number
+): void {
+  for (let i = 0; i < noteEvents.length; i++) {
+    const note = noteEvents[i];
+    const startTick = Math.round(note.startBeat * MIDI_TPQN);
+    const rawEndTick = Math.round((note.startBeat + note.durationBeats) * MIDI_TPQN);
+    const durationTicks = rawEndTick - startTick;
+    if (durationTicks <= 0) {
+      continue;
+    }
+
+    const offTick = durationTicks > 1 ? rawEndTick - 1 : rawEndTick;
+    events.push({
+      tick: startTick,
+      order: EVENT_ORDER.noteOn,
+      seq: nextSeq(),
+      bytes: [0x90 | channelIndex, note.pitch, note.velocity],
+    });
+    events.push({
+      tick: offTick,
+      order: EVENT_ORDER.noteOff,
+      seq: nextSeq(),
+      bytes: [0x80 | channelIndex, note.pitch, 0],
+    });
+  }
+}
+
+function serializeTrackBytes(events: ScheduledTrackEvent[], totalTicks: number): number[] {
+  events.sort((a, b) => a.tick - b.tick || a.order - b.order || a.seq - b.seq);
+
+  const trackBytes: number[] = [];
+  let prevTick = 0;
+  for (let i = 0; i < events.length; i++) {
+    const event = events[i];
+    const delta = event.tick - prevTick;
+    prevTick = event.tick;
+    const vlq = encodeVlq(delta);
+    for (let j = 0; j < vlq.length; j++) {
+      trackBytes.push(vlq[j]);
+    }
+    for (let j = 0; j < event.bytes.length; j++) {
+      trackBytes.push(event.bytes[j]);
+    }
+  }
+
+  const endOfTrackTick = Math.max(prevTick, totalTicks);
+  const eotVlq = encodeVlq(endOfTrackTick - prevTick);
+  for (let i = 0; i < eotVlq.length; i++) {
+    trackBytes.push(eotVlq[i]);
+  }
+  trackBytes.push(0xff, 0x2f, 0x00);
+  return trackBytes;
+}
+
+function assembleSmfBytes(format: 0 | 1, tracks: readonly (readonly number[])[]): Uint8Array {
+  let totalByteLength = 14;
+  for (let i = 0; i < tracks.length; i++) {
+    totalByteLength += 8 + tracks[i].length;
+  }
+
+  const smf = new Uint8Array(totalByteLength);
+  let cursor = 0;
+  cursor = writeAscii(smf, cursor, 'MThd');
+  cursor = writeUint32BE(smf, cursor, 6);
+  cursor = writeUint16BE(smf, cursor, format);
+  cursor = writeUint16BE(smf, cursor, tracks.length);
+  cursor = writeUint16BE(smf, cursor, MIDI_TPQN);
+
+  for (let i = 0; i < tracks.length; i++) {
+    const trackBytes = tracks[i];
+    cursor = writeAscii(smf, cursor, 'MTrk');
+    cursor = writeUint32BE(smf, cursor, trackBytes.length);
+    smf.set(trackBytes, cursor);
+    cursor += trackBytes.length;
+  }
+
+  return smf;
+}
+
 /** Encodes a non-negative 28-bit integer as a Standard MIDI File Variable-Length Quantity. */
 export function encodeVlq(value: number): number[] {
   if (
@@ -119,103 +223,109 @@ export function encodeVlq(value: number): number[] {
   return bytes;
 }
 
-/** Encodes a progression into a binary Standard MIDI File Format 0 clip at 480 TPQN. */
+/**
+ * Encodes a progression into a binary Standard MIDI File at 480 TPQN:
+ * Format 0 (1 track) for chord-only exports, upgrading to Format 1 (2 tracks: Chords + Melody)
+ * when non-empty melody notes exist and `includeMelody !== false`.
+ */
 export function encodeProgressionToMidi(
   progression: Progression,
   options?: EncodeMidiOptions
 ): Uint8Array {
   const safeBpm = clampBpm(progression.bpm);
   const microsecondsPerBeat = Math.round(60_000_000 / safeBpm);
-  const channelIndex = clampChannelIndex(options?.channel);
+  const chordChannelIndex = clampChannelIndex(options?.channel);
+  const transpose = normalizeTranspose(progression.transpose ?? 0);
+  const totalBeats = getTotalBeats(progression.steps);
+  const totalTicks = Math.round(totalBeats * MIDI_TPQN);
   const trackName =
     typeof progression.name === 'string' && progression.name.trim().length > 0
       ? progression.name.trim()
       : DEFAULT_TRACK_NAME;
 
-  const events: ScheduledTrackEvent[] = [];
-  let seq = 0;
+  const chordTrackEvents: ScheduledTrackEvent[] = [];
+  let chordSeq = 0;
+  const nextChordSeq = () => chordSeq++;
 
-  const pushEvent = (tick: number, order: number, bytes: number[]) => {
-    events.push({ tick, order, seq: seq++, bytes });
-  };
-
-  pushEvent(0, EVENT_ORDER.trackName, makeMetaEventBytes(0x03, encodeUtf8(trackName)));
-  pushEvent(
-    0,
-    EVENT_ORDER.tempo,
-    makeMetaEventBytes(0x51, [
+  chordTrackEvents.push({
+    tick: 0,
+    order: EVENT_ORDER.trackName,
+    seq: nextChordSeq(),
+    bytes: makeMetaEventBytes(0x03, encodeUtf8(trackName)),
+  });
+  chordTrackEvents.push({
+    tick: 0,
+    order: EVENT_ORDER.tempo,
+    seq: nextChordSeq(),
+    bytes: makeMetaEventBytes(0x51, [
       (microsecondsPerBeat >>> 16) & 0xff,
       (microsecondsPerBeat >>> 8) & 0xff,
       microsecondsPerBeat & 0xff,
-    ])
-  );
+    ]),
+  });
 
-  const ranges = buildStepBeatRanges(progression.steps);
+  const ranges = buildStepBeatRanges(progression.steps, transpose);
   for (let i = 0; i < ranges.length; i++) {
     const range = ranges[i];
     if (range.endBeat <= range.startBeat) {
       continue;
     }
     const startTick = Math.round(range.startBeat * MIDI_TPQN);
-    pushEvent(startTick, EVENT_ORDER.marker, makeMetaEventBytes(0x06, encodeUtf8(range.label)));
+    chordTrackEvents.push({
+      tick: startTick,
+      order: EVENT_ORDER.marker,
+      seq: nextChordSeq(),
+      bytes: makeMetaEventBytes(0x06, encodeUtf8(range.label)),
+    });
   }
 
-  const noteEvents = buildProgressionNoteEvents(
+  const chordNoteEvents = buildProgressionNoteEvents(
     progression.steps,
     progression.octave,
-    options?.velocity
+    options?.velocity,
+    transpose
   );
-  for (let i = 0; i < noteEvents.length; i++) {
-    const note = noteEvents[i];
-    const startTick = Math.round(note.startBeat * MIDI_TPQN);
-    const rawEndTick = Math.round((note.startBeat + note.durationBeats) * MIDI_TPQN);
-    const durationTicks = rawEndTick - startTick;
-    if (durationTicks <= 0) {
-      continue;
-    }
+  appendNoteEvents(chordTrackEvents, chordNoteEvents, chordChannelIndex, nextChordSeq);
 
-    const offTick = durationTicks > 1 ? rawEndTick - 1 : rawEndTick;
-    pushEvent(startTick, EVENT_ORDER.noteOn, [0x90 | channelIndex, note.pitch, note.velocity]);
-    pushEvent(offTick, EVENT_ORDER.noteOff, [0x80 | channelIndex, note.pitch, 0]);
+  const tracks: number[][] = [serializeTrackBytes(chordTrackEvents, totalTicks)];
+
+  const includeMelody = options?.includeMelody !== false;
+  const melodyNoteEvents =
+    includeMelody && Array.isArray(progression.melody) && progression.melody.length > 0
+      ? buildMelodyNoteEvents(
+          progression.melody,
+          totalBeats,
+          progression.octave,
+          options?.melodyVelocity ?? options?.velocity,
+          transpose
+        )
+      : [];
+
+  if (melodyNoteEvents.length > 0) {
+    const melodyTrackEvents: ScheduledTrackEvent[] = [];
+    let melodySeq = 0;
+    const nextMelodySeq = () => melodySeq++;
+
+    melodyTrackEvents.push({
+      tick: 0,
+      order: EVENT_ORDER.trackName,
+      seq: nextMelodySeq(),
+      bytes: makeMetaEventBytes(0x03, encodeUtf8(DEFAULT_MELODY_TRACK_NAME)),
+    });
+    appendNoteEvents(
+      melodyTrackEvents,
+      melodyNoteEvents,
+      resolveMelodyChannelIndex(chordChannelIndex, options?.melodyChannel),
+      nextMelodySeq
+    );
+
+    if (melodyTrackEvents.length > 1) {
+      tracks.push(serializeTrackBytes(melodyTrackEvents, totalTicks));
+    }
   }
 
-  events.sort((a, b) => a.tick - b.tick || a.order - b.order || a.seq - b.seq);
-
-  const trackBytes: number[] = [];
-  let prevTick = 0;
-  for (let i = 0; i < events.length; i++) {
-    const event = events[i];
-    const delta = event.tick - prevTick;
-    prevTick = event.tick;
-    const vlq = encodeVlq(delta);
-    for (let j = 0; j < vlq.length; j++) {
-      trackBytes.push(vlq[j]);
-    }
-    for (let j = 0; j < event.bytes.length; j++) {
-      trackBytes.push(event.bytes[j]);
-    }
-  }
-
-  const totalTicks = Math.round(getTotalBeats(progression.steps) * MIDI_TPQN);
-  const endOfTrackTick = Math.max(prevTick, totalTicks);
-  const eotVlq = encodeVlq(endOfTrackTick - prevTick);
-  for (let i = 0; i < eotVlq.length; i++) {
-    trackBytes.push(eotVlq[i]);
-  }
-  trackBytes.push(0xff, 0x2f, 0x00);
-
-  const smf = new Uint8Array(22 + trackBytes.length);
-  let cursor = 0;
-  cursor = writeAscii(smf, cursor, 'MThd');
-  cursor = writeUint32BE(smf, cursor, 6);
-  cursor = writeUint16BE(smf, cursor, 0);
-  cursor = writeUint16BE(smf, cursor, 1);
-  cursor = writeUint16BE(smf, cursor, MIDI_TPQN);
-  cursor = writeAscii(smf, cursor, 'MTrk');
-  cursor = writeUint32BE(smf, cursor, trackBytes.length);
-  smf.set(trackBytes, cursor);
-
-  return smf;
+  const format: 0 | 1 = tracks.length > 1 ? 1 : 0;
+  return assembleSmfBytes(format, tracks);
 }
 
 /** Sanitizes a progression name into a safe cross-platform `.mid` filename. */
