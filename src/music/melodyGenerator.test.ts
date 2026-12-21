@@ -1,5 +1,5 @@
-import { describe, expect, it } from 'vitest';
-import { generateMelodyForProgression } from './melodyGenerator';
+import { afterEach, describe, expect, it, vi } from 'vitest';
+import { createRandomMelodySeed, generateMelodyForProgression } from './melodyGenerator';
 import { beatToTick16, getTotalBeats } from './noteEvents';
 import { STARTER_PRESETS } from './presets';
 import { getTargetRootPc, getTargetsPitchClasses, normalizePc } from './tonnetz';
@@ -232,5 +232,42 @@ describe('generateMelodyForProgression', () => {
       expect(generateMelodyForProgression(emptyProg, style, 1)).toEqual([]);
       expect(generateMelodyForProgression(restOnlyProg, style, 1)).toEqual([]);
     }
+  });
+});
+
+describe('createRandomMelodySeed', () => {
+  afterEach(() => {
+    vi.restoreAllMocks();
+  });
+
+  it('returns positive 31-bit integer seeds in [1..0x7fffffff], varies on fresh calls, and never repeats previousSeed', () => {
+    vi.spyOn(Date, 'now').mockReturnValue(1_700_000_000_123);
+    let draw = 0;
+    const sequence = [0.11, 0.73, 0.42, 0.19, 0.87, 0.05];
+    vi.spyOn(Math, 'random').mockImplementation(() => {
+      const val = sequence[draw % sequence.length];
+      draw += 1;
+      return val;
+    });
+
+    const first = createRandomMelodySeed();
+    const second = createRandomMelodySeed(first);
+    expect(Number.isInteger(first)).toBe(true);
+    expect(first).toBeGreaterThanOrEqual(1);
+    expect(first).toBeLessThanOrEqual(0x7fffffff);
+    expect(Number.isInteger(second)).toBe(true);
+    expect(second).toBeGreaterThanOrEqual(1);
+    expect(second).toBeLessThanOrEqual(0x7fffffff);
+    expect(second).not.toBe(first);
+
+    // Identical RNG inputs passed previousSeed = candidate must still shift away cleanly
+    vi.restoreAllMocks();
+    vi.spyOn(Date, 'now').mockReturnValue(1_700_000_000_555);
+    vi.spyOn(Math, 'random').mockReturnValue(0.25);
+    const same = createRandomMelodySeed();
+    const nudged = createRandomMelodySeed(same);
+    expect(nudged).not.toBe(same);
+    expect(nudged).toBeGreaterThanOrEqual(1);
+    expect(nudged).toBeLessThanOrEqual(0x7fffffff);
   });
 });

@@ -118,14 +118,6 @@ const ENTRY_MODES: readonly EntryMode[] = ['chords', 'melody'];
 const CLIP_TARGETS: readonly M4lClipTarget[] = ['all', 'chords', 'melody'];
 const MELODY_STYLES: readonly MelodyStyle[] = ['lyrical', 'arpeggio', 'syncopated', 'counterline'];
 
-function getGlobalScope(): Record<string, unknown> {
-  if (typeof globalThis !== 'undefined') {
-    return globalThis as unknown as Record<string, unknown>;
-  }
-  // eslint-disable-next-line no-new-func
-  return Function('return this')() as Record<string, unknown>;
-}
-
 function computeMetroMs(bpm: number): number {
   const safeBpm =
     typeof bpm === 'number' && isFinite(bpm)
@@ -954,9 +946,7 @@ export function createTonnetzUiBridge(host: TonnetzUiHost = {}): TonnetzUiBridge
   return bridge;
 }
 
-const globalScope = getGlobalScope();
-globalScope.__TonnetzM4lUi = {
-  createTonnetzUiBridge,
+export {
   M4lController,
   hitTestLattice,
   findHitRegion,

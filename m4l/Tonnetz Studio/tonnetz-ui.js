@@ -8,7 +8,7 @@ mgraphics.autofill = 0;
 var __TonnetzUiBundle = (function (exports) {
   'use strict';
 
-  function getGlobalScope$1() {
+  function getGlobalScope() {
       if (typeof globalThis !== 'undefined') {
           return globalThis;
       }
@@ -129,7 +129,7 @@ var __TonnetzUiBundle = (function (exports) {
    * for Max `js`/`jsui` SpiderMonkey ES5 compatibility.
    */
   function installEs5Polyfills(targetGlobal) {
-      var g = getGlobalScope$1();
+      var g = getGlobalScope();
       var ObjectCtor = g.Object || Object;
       var ArrayCtor = g.Array || Array;
       var StringCtor = g.String || String;
@@ -2735,6 +2735,61 @@ var __TonnetzUiBundle = (function (exports) {
           return ((t ^ (t >>> 14)) >>> 0) / 4294967296;
       };
   }
+  /**
+   * Draws a fresh positive 31-bit integer seed (`1..0x7fffffff`) using time + `Math.random()`
+   * in pure ES5, guaranteed distinct from `previousSeed` when supplied.
+   */
+  function createRandomMelodySeed(previousSeed) {
+      var nowBits = typeof Date !== 'undefined' && typeof Date.now === 'function'
+          ? Math.floor(Date.now()) >>> 0
+          : 0x1234567;
+      var randA = typeof Math !== 'undefined' && typeof Math.random === 'function'
+          ? Math.floor(Math.random() * 0x7fffffff) >>> 0
+          : 0x2468ace;
+      var randB = typeof Math !== 'undefined' && typeof Math.random === 'function'
+          ? Math.floor(Math.random() * 0x7fffffff) >>> 0
+          : 0x13579bd;
+      var mixed = (imul32(nowBits ^ randA, 0x9e3779b1) ^ imul32(randB ^ (nowBits >>> 7), 0x85ebca6b)) &
+          0x7fffffff;
+      var candidate = mixed > 0 ? mixed : 1;
+      if (typeof previousSeed === 'number' && isFinite(previousSeed)) {
+          var prev = Math.floor(previousSeed) & 0x7fffffff;
+          if (candidate === prev) {
+              candidate = candidate >= 0x7fffffff ? 1 : candidate + 1;
+          }
+      }
+      return candidate;
+  }
+  function haveIdenticalMelodyPitchesAndTimings(a, b) {
+      if (a.length !== b.length) {
+          return false;
+      }
+      for (var i = 0; i < a.length; i++) {
+          if (a[i].startBeat !== b[i].startBeat ||
+              a[i].durationBeats !== b[i].durationBeats ||
+              a[i].midi !== b[i].midi) {
+              return false;
+          }
+      }
+      return true;
+  }
+  /**
+   * Generates an unseeded melody distinct from `currentMelody` across fresh instances
+   * and repeated clicks (retrying up to 3 times before advancing seed on collision).
+   */
+  function generateDistinctRandomMelody(progression, style, currentMelody, previousSeed) {
+      var seed = createRandomMelodySeed(previousSeed);
+      var notes = generateMelodyForProgression(progression, style, seed);
+      var attempts = 0;
+      while (currentMelody.length > 0 &&
+          haveIdenticalMelodyPitchesAndTimings(notes, currentMelody) &&
+          attempts < 3) {
+          attempts += 1;
+          seed = createRandomMelodySeed(seed);
+          notes = generateMelodyForProgression(progression, style, seed);
+      }
+      return { seed: seed, notes: notes };
+  }
   function getStyleSalt(style) {
       switch (style) {
           case 'lyrical':
@@ -4753,9 +4808,18 @@ var __TonnetzUiBundle = (function (exports) {
               return effects;
           }
           var effectiveStyle = isValidMelodyStyle(style) ? style : this.melodyStyle;
-          var effectiveSeed = typeof seed === 'number' && isFinite(seed) ? Math.floor(seed) : this.melodySeed + 1;
           this.pushUndoSnapshot();
-          var generated = generateMelodyForProgression(this.progression, effectiveStyle, effectiveSeed);
+          var effectiveSeed;
+          var generated;
+          if (typeof seed === 'number' && isFinite(seed)) {
+              effectiveSeed = Math.floor(seed);
+              generated = generateMelodyForProgression(this.progression, effectiveStyle, effectiveSeed);
+          }
+          else {
+              var result = generateDistinctRandomMelody(this.progression, effectiveStyle, this.getMelody(), this.melodySeed);
+              effectiveSeed = result.seed;
+              generated = result.notes;
+          }
           this.melodyStyle = effectiveStyle;
           this.melodySeed = effectiveSeed;
           this.selectedMelodyNoteId = null;
@@ -6748,13 +6812,6 @@ var __TonnetzUiBundle = (function (exports) {
   var ENTRY_MODES = ['chords', 'melody'];
   var CLIP_TARGETS = ['all', 'chords', 'melody'];
   var MELODY_STYLES = ['lyrical', 'arpeggio', 'syncopated', 'counterline'];
-  function getGlobalScope() {
-      if (typeof globalThis !== 'undefined') {
-          return globalThis;
-      }
-      // eslint-disable-next-line no-new-func
-      return Function('return this')();
-  }
   function computeMetroMs(bpm) {
       var safeBpm = typeof bpm === 'number' && isFinite(bpm)
           ? Math.max(40, Math.min(200, bpm))
@@ -7384,19 +7441,15 @@ var __TonnetzUiBundle = (function (exports) {
       };
       return bridge;
   }
-  var globalScope = getGlobalScope();
-  globalScope.__TonnetzM4lUi = {
-      createTonnetzUiBridge: createTonnetzUiBridge,
-      M4lController: M4lController,
-      hitTestLattice: hitTestLattice,
-      findHitRegion: findHitRegion,
-      computeViewportTransform: computeViewportTransform,
-      computeM4lPaneLayout: computeM4lPaneLayout,
-      renderM4lLattice: renderM4lLattice,
-      computeM4lLayoutRegions: computeM4lLayoutRegions,
-  };
 
+  exports.M4lController = M4lController;
+  exports.computeM4lLayoutRegions = computeM4lLayoutRegions;
+  exports.computeM4lPaneLayout = computeM4lPaneLayout;
+  exports.computeViewportTransform = computeViewportTransform;
   exports.createTonnetzUiBridge = createTonnetzUiBridge;
+  exports.findHitRegion = findHitRegion;
+  exports.hitTestLattice = hitTestLattice;
+  exports.renderM4lLattice = renderM4lLattice;
 
   return exports;
 
@@ -7406,7 +7459,7 @@ var __tonnetzUiBridgeInstance = null;
 
 function __getTonnetzUiBridge() {
   if (!__tonnetzUiBridgeInstance) {
-    __tonnetzUiBridgeInstance = __TonnetzM4lUi.createTonnetzUiBridge({
+    __tonnetzUiBridgeInstance = __TonnetzUiBundle.createTonnetzUiBridge({
       mgraphics: typeof mgraphics !== 'undefined' ? mgraphics : undefined,
       outlet: function (idx, args) {
         if (typeof outlet === 'function') {

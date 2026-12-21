@@ -844,4 +844,49 @@ describe('useStudioState v2 integrations (audio, scheduler, Web MIDI, persistenc
     expect(secondHook.result.current.state.chordsMuted).toBe(true);
     expect(secondHook.result.current.state.melodyGrid).toBe(0.25);
   });
+
+  it('draws fresh randomized seeds across separate hook instances when seed is omitted while preserving deterministic explicit seeds', () => {
+    try {
+      let randIdx = 0;
+      const randSeq = [0.13, 0.71, 0.44, 0.89, 0.27, 0.63];
+      vi.spyOn(Math, 'random').mockImplementation(() => {
+        const v = randSeq[randIdx % randSeq.length];
+        randIdx += 1;
+        return v;
+      });
+
+      const hookA = renderHook(() => useStudioState(), { wrapper: StrictMode });
+      const hookB = renderHook(() => useStudioState(), { wrapper: StrictMode });
+
+      act(() => {
+        hookA.result.current.generateMelody('lyrical');
+      });
+      act(() => {
+        hookB.result.current.generateMelody('lyrical');
+      });
+
+      expect(hookA.result.current.state.melodySeed).not.toBe(1);
+      expect(hookB.result.current.state.melodySeed).not.toBe(
+        hookA.result.current.state.melodySeed
+      );
+      expect(
+        hookB.result.current.state.progression.melody.map((n) => [n.startBeat, n.midi])
+      ).not.toEqual(
+        hookA.result.current.state.progression.melody.map((n) => [n.startBeat, n.midi])
+      );
+
+      // Explicit seed remains 100% reproducible across instances
+      act(() => {
+        hookA.result.current.generateMelody('arpeggio', 42);
+      });
+      act(() => {
+        hookB.result.current.generateMelody('arpeggio', 42);
+      });
+      expect(hookA.result.current.state.progression.melody.map((n) => [n.startBeat, n.midi])).toEqual(
+        hookB.result.current.state.progression.melody.map((n) => [n.startBeat, n.midi])
+      );
+    } finally {
+      vi.restoreAllMocks();
+    }
+  });
 });

@@ -13,7 +13,10 @@ import {
   setMelodyNoteDuration as updateMelodyNoteDuration,
   toggleOrAddMelodyNote,
 } from '../music/melody';
-import { generateMelodyForProgression } from '../music/melodyGenerator';
+import {
+  generateDistinctRandomMelody,
+  generateMelodyForProgression,
+} from '../music/melodyGenerator';
 import {
   beatToTick16,
   clampMidiPitch,
@@ -1495,7 +1498,24 @@ export function useStudioState(options: UseStudioStateOptions = {}) {
   const clearMelody = useCallback(() => dispatch({ type: 'CLEAR_MELODY' }), [dispatch]);
 
   const generateMelody = useCallback(
-    (style?: MelodyStyle, seed?: number) => dispatch({ type: 'GENERATE_MELODY', style, seed }),
+    (style?: MelodyStyle, seed?: number) => {
+      if (typeof seed === 'number' && Number.isFinite(seed)) {
+        dispatch({ type: 'GENERATE_MELODY', style, seed: Math.floor(seed) });
+        return;
+      }
+      const snapshot = stateRef.current;
+      const effectiveStyle = isValidMelodyStyle(style) ? style : snapshot.melodyStyle;
+      if (getTotalBeats(snapshot.progression.steps) <= 0) {
+        return;
+      }
+      const result = generateDistinctRandomMelody(
+        snapshot.progression,
+        effectiveStyle,
+        snapshot.progression.melody,
+        snapshot.melodySeed
+      );
+      dispatch({ type: 'GENERATE_MELODY', style: effectiveStyle, seed: result.seed });
+    },
     [dispatch]
   );
 

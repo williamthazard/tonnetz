@@ -828,14 +828,50 @@ export function buildTonnetzPatcherJson() {
     patching_rect: [65.0, 515.0, 52.0, 22.0],
   });
 
-  // --- LOM Clip Builder ([js @filename tonnetz-lom.js]) ---
+  // --- LOM Clip Builder ([js @filename tonnetz-lom.js] + native live.path anchoring) ---
   root.addBox({
-    id: 'obj-prep-clip',
+    id: 'obj-clip-tbs',
     maxclass: 'newobj',
-    text: 'prepend create_clip_json',
+    text: 't b s',
+    numinlets: 1,
+    numoutlets: 2,
+    patching_rect: [220.0, 365.0, 40.0, 22.0],
+  });
+
+  root.addBox({
+    id: 'obj-prep-queue-clip',
+    maxclass: 'newobj',
+    text: 'prepend queue_clip_json',
     numinlets: 1,
     numoutlets: 1,
-    patching_rect: [220.0, 365.0, 140.0, 22.0],
+    patching_rect: [268.0, 395.0, 142.0, 22.0],
+  });
+
+  root.addBox({
+    id: 'obj-msg-goto-track',
+    maxclass: 'message',
+    text: 'goto this_device canonical_parent',
+    numinlets: 2,
+    numoutlets: 1,
+    patching_rect: [20.0, 395.0, 194.0, 22.0],
+  });
+
+  root.addBox({
+    id: 'obj-path-track',
+    maxclass: 'newobj',
+    text: 'live.path',
+    numinlets: 1,
+    numoutlets: 3,
+    patching_rect: [20.0, 430.0, 58.0, 22.0],
+  });
+
+  root.addBox({
+    id: 'obj-prep-flush-clip',
+    maxclass: 'newobj',
+    text: 'prepend flush_clip_for_track',
+    numinlets: 1,
+    numoutlets: 1,
+    patching_rect: [20.0, 465.0, 154.0, 22.0],
   });
 
   root.addBox({
@@ -844,7 +880,7 @@ export function buildTonnetzPatcherJson() {
     text: 'js @filename tonnetz-lom.js',
     numinlets: 1,
     numoutlets: 1,
-    patching_rect: [220.0, 405.0, 156.0, 22.0],
+    patching_rect: [220.0, 495.0, 156.0, 22.0],
   });
 
   root.addBox({
@@ -853,7 +889,7 @@ export function buildTonnetzPatcherJson() {
     text: 'route status',
     numinlets: 1,
     numoutlets: 2,
-    patching_rect: [220.0, 445.0, 76.0, 22.0],
+    patching_rect: [220.0, 530.0, 76.0, 22.0],
   });
 
   root.addBox({
@@ -862,7 +898,7 @@ export function buildTonnetzPatcherJson() {
     text: 'prepend set_status',
     numinlets: 1,
     numoutlets: 1,
-    patching_rect: [220.0, 485.0, 114.0, 22.0],
+    patching_rect: [220.0, 565.0, 114.0, 22.0],
   });
 
   // --- [pattr] .als Persistence with Echo Gate ---
@@ -1258,9 +1294,14 @@ export function buildTonnetzPatcherJson() {
   root.addLine('obj-pack', 0, 'obj-midiformat', 0);
   root.addLine('obj-midiformat', 0, 'obj-midiout', 0);
 
-  // LOM clip creator
-  root.addLine('obj-main-route', 2, 'obj-prep-clip', 0);
-  root.addLine('obj-prep-clip', 0, 'obj-lom-js', 0);
+  // LOM clip creator (queue JSON first via [t b s] right outlet, then resolve current track via [live.path])
+  root.addLine('obj-main-route', 2, 'obj-clip-tbs', 0);
+  root.addLine('obj-clip-tbs', 1, 'obj-prep-queue-clip', 0);
+  root.addLine('obj-prep-queue-clip', 0, 'obj-lom-js', 0);
+  root.addLine('obj-clip-tbs', 0, 'obj-msg-goto-track', 0);
+  root.addLine('obj-msg-goto-track', 0, 'obj-path-track', 0);
+  root.addLine('obj-path-track', 0, 'obj-prep-flush-clip', 0);
+  root.addLine('obj-prep-flush-clip', 0, 'obj-lom-js', 0);
   root.addLine('obj-lom-js', 0, 'obj-lom-route', 0);
   root.addLine('obj-lom-route', 0, 'obj-prep-set-status', 0);
   root.addLine('obj-prep-set-status', 0, 'obj-sub-lattice', 1);

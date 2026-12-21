@@ -10,7 +10,10 @@ import {
   setMelodyNoteDuration as updateMelodyNoteDuration,
   toggleOrAddMelodyNote,
 } from '../music/melody';
-import { generateMelodyForProgression } from '../music/melodyGenerator';
+import {
+  generateDistinctRandomMelody,
+  generateMelodyForProgression,
+} from '../music/melodyGenerator';
 import {
   TICKS_PER_BEAT_16,
   beatToTick16,
@@ -1903,15 +1906,27 @@ export class M4lController {
     }
 
     const effectiveStyle = isValidMelodyStyle(style) ? style : this.melodyStyle;
-    const effectiveSeed =
-      typeof seed === 'number' && isFinite(seed) ? Math.floor(seed) : this.melodySeed + 1;
 
     this.pushUndoSnapshot();
-    const generated = generateMelodyForProgression(
-      this.progression,
-      effectiveStyle,
-      effectiveSeed
-    );
+    let effectiveSeed: number;
+    let generated: MelodyNote[];
+    if (typeof seed === 'number' && isFinite(seed)) {
+      effectiveSeed = Math.floor(seed);
+      generated = generateMelodyForProgression(
+        this.progression,
+        effectiveStyle,
+        effectiveSeed
+      );
+    } else {
+      const result = generateDistinctRandomMelody(
+        this.progression,
+        effectiveStyle,
+        this.getMelody(),
+        this.melodySeed
+      );
+      effectiveSeed = result.seed;
+      generated = result.notes;
+    }
 
     this.melodyStyle = effectiveStyle;
     this.melodySeed = effectiveSeed;

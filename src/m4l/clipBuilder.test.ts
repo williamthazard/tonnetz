@@ -669,4 +669,217 @@ describe('createMidiClipOnCurrentTrack', () => {
     expect(emptyMelRes.message.toLowerCase()).toContain('melody');
     expect(emptyMelCalls.createdPaths).toHaveLength(0);
   });
+
+  it('targets explicit trackId via "id N" directly (ignoring this_device canonical_parent) and resolves id-only clip_slots / clip lists', () => {
+    const requestedPaths: string[] = [];
+    const createClipCalls: Array<{ slotId: number | string; lengthBeats: number }> = [];
+    const clipSetCalls: Array<{ clipId: number | string; property: string; value: unknown }> = [];
+    const addNewNotesCalls: Array<{ clipId: number | string; dict: unknown }> = [];
+    let createdInSlot1 = false;
+
+    const factory: LiveApiFactory = (apiPath: string): LiveApiLike => {
+      requestedPaths.push(apiPath);
+
+      // Should NOT be queried when valid explicit trackId is provided
+      if (apiPath === 'this_device canonical_parent') {
+        return {
+          id: 999,
+          type: 'Track',
+          path: '"live_set tracks 99"',
+          unquotedpath: 'live_set tracks 99',
+          get: (prop) => (prop === 'has_midi_input' ? [1] : [0]),
+          getcount: () => 0,
+          set: () => {},
+          call: () => {},
+        };
+      }
+
+      if (apiPath === 'id 101') {
+        return {
+          id: 101,
+          type: 'Track',
+          path: '',
+          unquotedpath: '',
+          get: (prop: string) => {
+            if (prop === 'has_midi_input') return [1];
+            if (prop === 'clip_slots') return ['id', 501, 'id', 502];
+            return [0];
+          },
+          getcount: (prop: string) => (prop === 'clip_slots' ? 2 : 0),
+          set: () => {},
+          call: () => {},
+        };
+      }
+
+      if (apiPath === 'id 501') {
+        return {
+          id: 501,
+          path: '',
+          unquotedpath: '',
+          get: (prop: string) => (prop === 'has_clip' ? [1] : [0]),
+          getcount: () => 0,
+          set: () => {},
+          call: () => {},
+        };
+      }
+
+      if (apiPath === 'id 502') {
+        return {
+          id: 502,
+          path: '',
+          unquotedpath: '',
+          get: (prop: string) => {
+            if (prop === 'has_clip') return [createdInSlot1 ? 1 : 0];
+            if (prop === 'clip') return createdInSlot1 ? ['id', 602] : ['id', 0];
+            return [0];
+          },
+          getcount: () => 0,
+          set: () => {},
+          call: (method: string, arg: unknown) => {
+            if (method === 'create_clip') {
+              createdInSlot1 = true;
+              createClipCalls.push({ slotId: 502, lengthBeats: Number(arg) });
+            }
+          },
+        };
+      }
+
+      if (apiPath === 'id 602') {
+        return {
+          id: 602,
+          path: '',
+          unquotedpath: '',
+          get: () => [0],
+          getcount: () => 0,
+          set: (property: string, value: unknown) => {
+            clipSetCalls.push({ clipId: 602, property, value });
+          },
+          call: (method: string, ...args: unknown[]) => {
+            if (method === 'add_new_notes') {
+              addNewNotesCalls.push({ clipId: 602, dict: args[0] });
+            }
+          },
+        };
+      }
+
+      return { id: 0, get: () => [0], getcount: () => 0, set: () => {}, call: () => {} };
+    };
+
+    const result = createMidiClipOnCurrentTrack(samplePayload, factory, { trackId: 101 });
+    expect(result.ok).toBe(true);
+    expect(result.slotIndex).toBe(1);
+    expect(requestedPaths).not.toContain('this_device canonical_parent');
+    expect(requestedPaths[0]).toBe('id 101');
+    expect(createClipCalls).toEqual([{ slotId: 502, lengthBeats: 4 }]);
+    expect(clipSetCalls).toEqual([{ clipId: 602, property: 'name', value: 'Jazz ii-V-I' }]);
+    expect(addNewNotesCalls).toHaveLength(1);
+  });
+
+  it('walks up canonical_parent from a MIDI Effect Rack chain to the owning MIDI track and preserves Audio track rejection', () => {
+    const requestedPaths: string[] = [];
+    const createdClips: number[] = [];
+
+    const rackFactory: LiveApiFactory = (apiPath: string): LiveApiLike => {
+      requestedPaths.push(apiPath);
+      if (apiPath === 'id 205') {
+        return {
+          id: 205,
+          type: 'Chain',
+          unquotedpath: 'live_set tracks 3 devices 0 chains 0',
+          get: () => [0],
+          getcount: () => 0,
+          set: () => {},
+          call: () => {},
+        };
+      }
+      if (apiPath === 'id 205 canonical_parent') {
+        return {
+          id: 204,
+          type: 'RackDevice',
+          unquotedpath: 'live_set tracks 3 devices 0',
+          get: () => [0],
+          getcount: () => 0,
+          set: () => {},
+          call: () => {},
+        };
+      }
+      if (apiPath === 'id 204 canonical_parent') {
+        return {
+          id: 200,
+          type: 'Track',
+          unquotedpath: 'live_set tracks 3',
+          get: (prop) => (prop === 'has_midi_input' ? [1] : [0]),
+          getcount: (prop) => (prop === 'clip_slots' ? 1 : 0),
+          set: () => {},
+          call: () => {},
+        };
+      }
+      if (apiPath === 'live_set tracks 3 clip_slots 0') {
+        return {
+          id: 210,
+          unquotedpath: apiPath,
+          get: () => [0],
+          getcount: () => 0,
+          set: () => {},
+          call: (m, len) => {
+            if (m === 'create_clip') createdClips.push(Number(len));
+          },
+        };
+      }
+      if (apiPath === 'live_set tracks 3 clip_slots 0 clip') {
+        return {
+          id: 211,
+          unquotedpath: apiPath,
+          get: () => [0],
+          getcount: () => 0,
+          set: () => {},
+          call: () => {},
+        };
+      }
+      return { id: 0, get: () => [0], getcount: () => 0, set: () => {}, call: () => {} };
+    };
+
+    const rackResult = createMidiClipOnCurrentTrack(samplePayload, rackFactory, {
+      trackId: 'id 205',
+    });
+    expect(rackResult.ok).toBe(true);
+    expect(createdClips).toEqual([4]);
+    expect(requestedPaths).toContain('live_set tracks 3 clip_slots 0');
+
+    // Audio track (has_midi_input: [0]) must still be rejected without walking up to Song
+    const audioFactory: LiveApiFactory = (apiPath: string): LiveApiLike => {
+      if (apiPath === 'id 301') {
+        return {
+          id: 301,
+          type: 'Track',
+          unquotedpath: 'live_set tracks 4',
+          get: (prop) => (prop === 'has_midi_input' ? [0] : [0]),
+          getcount: () => 4,
+          set: () => {},
+          call: () => {},
+        };
+      }
+      return { id: 0, get: () => [0], getcount: () => 0, set: () => {}, call: () => {} };
+    };
+    const audioResult = createMidiClipOnCurrentTrack(samplePayload, audioFactory, {
+      trackId: 301,
+    });
+    expect(audioResult.ok).toBe(false);
+    expect(audioResult.message).toContain('MIDI');
+  });
+
+  it('falls back to this_device canonical_parent when options.trackId is invalid or 0', () => {
+    const { factory, calls } = createMockLiveApiFactory({
+      trackId: 42,
+      trackUnquotedpath: 'live_set tracks 2',
+      slots: [{ hasClip: [0] }],
+    });
+
+    const result = createMidiClipOnCurrentTrack(samplePayload, factory, { trackId: 0 });
+    expect(result.ok).toBe(true);
+    expect(calls.createdPaths[0]).toBe('this_device canonical_parent');
+    expect(calls.createClipCalls).toEqual([
+      { slotPath: 'live_set tracks 2 clip_slots 0', lengthBeats: 4 },
+    ]);
+  });
 });

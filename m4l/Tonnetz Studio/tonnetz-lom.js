@@ -5,7 +5,7 @@ outlets = 1;
 var __TonnetzLomBundle = (function (exports) {
   'use strict';
 
-  function getGlobalScope$1() {
+  function getGlobalScope() {
       if (typeof globalThis !== 'undefined') {
           return globalThis;
       }
@@ -126,7 +126,7 @@ var __TonnetzLomBundle = (function (exports) {
    * for Max `js`/`jsui` SpiderMonkey ES5 compatibility.
    */
   function installEs5Polyfills(targetGlobal) {
-      var g = getGlobalScope$1();
+      var g = getGlobalScope();
       var ObjectCtor = g.Object || Object;
       var ArrayCtor = g.Array || Array;
       var StringCtor = g.String || String;
@@ -624,11 +624,101 @@ var __TonnetzLomBundle = (function (exports) {
       }
       return { notes: mapped };
   }
+  function normalizeLiveObjectId(value) {
+      if (typeof value === 'number') {
+          var rounded = Math.floor(value);
+          return isFinite(value) && rounded > 0 ? rounded : null;
+      }
+      if (typeof value === 'string') {
+          var trimmed = stripOuterQuotes(value);
+          if (trimmed.length === 0) {
+              return null;
+          }
+          var stripped = trimmed.slice(0, 3).toLowerCase() === 'id '
+              ? trimmed.slice(3).trim()
+              : trimmed;
+          var match = /^\d+$/.exec(stripped);
+          if (!match) {
+              return null;
+          }
+          var parsed = Number(stripped);
+          return isFinite(parsed) && parsed > 0 ? Math.floor(parsed) : null;
+      }
+      return null;
+  }
+  function parseLiveIdList(raw) {
+      var ids = [];
+      if (Array.isArray(raw)) {
+          for (var i = 0; i < raw.length; i++) {
+              var token = raw[i];
+              if (token === 'id') {
+                  continue;
+              }
+              var id = normalizeLiveObjectId(token);
+              if (id !== null) {
+                  ids.push(id);
+              }
+          }
+          return ids;
+      }
+      if (typeof raw === 'string') {
+          var parts = raw.trim().split(/\s+/);
+          for (var i = 0; i < parts.length; i++) {
+              if (parts[i] === 'id') {
+                  continue;
+              }
+              var id = normalizeLiveObjectId(parts[i]);
+              if (id !== null) {
+                  ids.push(id);
+              }
+          }
+      }
+      return ids;
+  }
+  function isRackOrNestedContainer(obj, objPath) {
+      var objType = typeof obj.type === 'string' ? obj.type.trim() : '';
+      if (objType === 'Track') {
+          return false;
+      }
+      if (objType === 'Chain' ||
+          objType === 'DrumChain' ||
+          objType === 'RackDevice' ||
+          objType === 'Device' ||
+          objType === 'MidiEffectDevice' ||
+          objType === 'InstrumentDevice' ||
+          objType === 'AudioEffectDevice' ||
+          objType === 'GroupDevice') {
+          return true;
+      }
+      return objPath.indexOf(' chains ') >= 0 || objPath.indexOf(' devices ') >= 0;
+  }
+  function resolveOwningTrack(initialObj, initialPath, createLiveApi) {
+      var current = initialObj;
+      var currentPath = initialPath;
+      for (var depth = 0; depth < 8; depth++) {
+          var resolvedPath = resolveLiveApiPath(current, currentPath);
+          if (!isRackOrNestedContainer(current, resolvedPath)) {
+              return { track: current, trackPath: resolvedPath };
+          }
+          var currentId = normalizeLiveObjectId(current.id);
+          var parentPath = currentId !== null ? 'id ' + currentId + ' canonical_parent' : resolvedPath + ' canonical_parent';
+          var parent = createLiveApi(parentPath);
+          if (!isValidLiveApi(parent)) {
+              return { track: current, trackPath: resolvedPath };
+          }
+          current = parent;
+          currentPath = parentPath;
+      }
+      return {
+          track: current,
+          trackPath: resolveLiveApiPath(current, currentPath),
+      };
+  }
   /**
    * Scans Session `clip_slots` on the device's parent track via `LiveAPI` and writes a
    * MIDI clip into the first unoccupied slot without ever throwing.
    */
-  function createMidiClipOnCurrentTrack(payload, createLiveApi) {
+  function createMidiClipOnCurrentTrack(payload, createLiveApi, options) {
       var safeTotalBeats = payload &&
           typeof payload.totalBeats === 'number' &&
           isFinite(payload.totalBeats) &&
@@ -654,23 +744,56 @@ var __TonnetzLomBundle = (function (exports) {
       var rawName = typeof payload.clipName === 'string' ? payload.clipName.trim() : '';
       var clipName = rawName.length > 0 ? rawName : DEFAULT_CLIP_NAME;
       try {
-          var track = createLiveApi(TRACK_CANONICAL_PARENT_PATH);
-          if (!isValidLiveApi(track)) {
+          var explicitTrackId = options ? normalizeLiveObjectId(options.trackId) : null;
+          var initialPath = explicitTrackId !== null ? 'id ' + explicitTrackId : TRACK_CANONICAL_PARENT_PATH;
+          var rawTrack = createLiveApi(initialPath);
+          if (!isValidLiveApi(rawTrack) && explicitTrackId !== null) {
+              initialPath = TRACK_CANONICAL_PARENT_PATH;
+              rawTrack = createLiveApi(initialPath);
+          }
+          if (!isValidLiveApi(rawTrack)) {
               return failureResult(safeTotalBeats, 'Could not resolve the hosting Ableton Live track (invalid LiveAPI).');
           }
+          var owned = resolveOwningTrack(rawTrack, initialPath, createLiveApi);
+          var track = owned.track;
+          var resolvedTrackPath = owned.trackPath;
           var hasMidiInput = normalizeLiveScalar(track.get('has_midi_input'));
           if (hasMidiInput <= 0) {
               return failureResult(safeTotalBeats, 'Current track has no MIDI input. Place Tonnetz Studio on a MIDI track.');
           }
+          var trackId = normalizeLiveObjectId(track.id);
+          var trackPath = resolvedTrackPath.length > 0
+              ? resolvedTrackPath
+              : trackId !== null
+                  ? 'id ' + trackId
+                  : TRACK_CANONICAL_PARENT_PATH;
+          var isIdOnlyTrackPath = trackPath.slice(0, 3) === 'id ';
+          var slotIds = [];
           var slotCount = normalizeLiveCount(track.getcount('clip_slots'));
+          if (slotCount <= 0 || isIdOnlyTrackPath) {
+              slotIds = parseLiveIdList(track.get('clip_slots'));
+              if (slotCount <= 0) {
+                  slotCount = slotIds.length;
+              }
+          }
           if (slotCount <= 0) {
               return failureResult(safeTotalBeats, 'No Session clip slots found on the current track.');
           }
-          var trackPath = resolveLiveApiPath(track, TRACK_CANONICAL_PARENT_PATH);
           var foundValidSlot = false;
           for (var i = 0; i < slotCount; i++) {
-              var candidateSlotPath = trackPath + ' clip_slots ' + i;
+              var candidateSlotPath = isIdOnlyTrackPath && i < slotIds.length
+                  ? 'id ' + slotIds[i]
+                  : trackPath + ' clip_slots ' + i;
               var slot = createLiveApi(candidateSlotPath);
+              if (!isValidLiveApi(slot) && !isIdOnlyTrackPath) {
+                  if (slotIds.length === 0) {
+                      slotIds = parseLiveIdList(track.get('clip_slots'));
+                  }
+                  if (i < slotIds.length) {
+                      candidateSlotPath = 'id ' + slotIds[i];
+                      slot = createLiveApi(candidateSlotPath);
+                  }
+              }
               if (!isValidLiveApi(slot)) {
                   continue;
               }
@@ -681,7 +804,16 @@ var __TonnetzLomBundle = (function (exports) {
               }
               slot.call('create_clip', safeTotalBeats);
               var resolvedSlotPath = resolveLiveApiPath(slot, candidateSlotPath);
-              var clip = createLiveApi(resolvedSlotPath + ' clip');
+              var clip = null;
+              if (resolvedSlotPath.length > 0 && resolvedSlotPath.slice(0, 3) !== 'id ') {
+                  clip = createLiveApi(resolvedSlotPath + ' clip');
+              }
+              if (!isValidLiveApi(clip)) {
+                  var clipIds = parseLiveIdList(slot.get('clip'));
+                  if (clipIds.length > 0) {
+                      clip = createLiveApi('id ' + clipIds[0]);
+                  }
+              }
               if (!isValidLiveApi(clip)) {
                   return failureResult(safeTotalBeats, 'Created clip in slot ' +
                       (i + 1) +
@@ -716,28 +848,26 @@ var __TonnetzLomBundle = (function (exports) {
       }
   }
 
-  function getGlobalScope() {
-      if (typeof globalThis !== 'undefined') {
-          return globalThis;
-      }
-      // eslint-disable-next-line no-new-func
-      return Function('return this')();
-  }
   function resolveDefaultLiveApiFactory() {
-      var g = getGlobalScope();
-      var LiveApiCtor = g.LiveAPI;
-      if (typeof LiveApiCtor !== 'function') {
-          return null;
+      if (typeof globalThis !== 'undefined') {
+          var g = globalThis;
+          var LiveApiCtor_1 = g.LiveAPI;
+          if (typeof LiveApiCtor_1 === 'function') {
+              return function createFromGlobalLiveApi(path) {
+                  return new LiveApiCtor_1(path);
+              };
+          }
       }
-      return function createFromGlobalLiveApi(path) {
-          return new LiveApiCtor(path);
-      };
+      return null;
   }
   function resolveDefaultOutlet() {
-      var g = getGlobalScope();
-      return typeof g.outlet === 'function'
-          ? g.outlet
-          : undefined;
+      if (typeof globalThis !== 'undefined') {
+          var g = globalThis;
+          if (typeof g.outlet === 'function') {
+              return g.outlet;
+          }
+      }
+      return undefined;
   }
   function failureWithStatus(emitStatus, message) {
       emitStatus(message);
@@ -775,55 +905,112 @@ var __TonnetzLomBundle = (function (exports) {
   /**
    * Creates the Max for Live LOM bridge that parses clip creation JSON payloads,
    * delegates to `createMidiClipOnCurrentTrack`, and emits `['status', result.message]`.
+   * Kept strictly per-instance with zero shared global side effects.
    */
   function createTonnetzLomBridge(host) {
       if (host === void 0) { host = {}; }
+      var queuedPayload = null;
       function emitStatus(message) {
           var outFn = typeof host.outlet === 'function' ? host.outlet : resolveDefaultOutlet();
           if (typeof outFn === 'function') {
               outFn(0, ['status', message]);
           }
       }
+      function resolveExplicitTrackId(idOrTag, maybeId) {
+          if (typeof idOrTag === 'string' &&
+              idOrTag.trim().toLowerCase() === 'id' &&
+              maybeId !== undefined) {
+              return typeof maybeId === 'number' || typeof maybeId === 'string' ? maybeId : undefined;
+          }
+          if (typeof idOrTag === 'number' || typeof idOrTag === 'string') {
+              return idOrTag;
+          }
+          return undefined;
+      }
+      function runClipCreation(jsonPayload, trackId) {
+          var parsed = parseClipPayload(jsonPayload);
+          if (!parsed.payload) {
+              return failureWithStatus(emitStatus, parsed.error || 'Invalid MIDI clip payload.');
+          }
+          var apiFactory = typeof host.createLiveApi === 'function'
+              ? host.createLiveApi
+              : resolveDefaultLiveApiFactory();
+          if (!apiFactory) {
+              return failureWithStatus(emitStatus, 'LiveAPI is unavailable in this Max environment.');
+          }
+          var result = trackId !== undefined
+              ? createMidiClipOnCurrentTrack(parsed.payload, apiFactory, { trackId: trackId })
+              : createMidiClipOnCurrentTrack(parsed.payload, apiFactory);
+          emitStatus(result.message);
+          return result;
+      }
       return {
           create_clip_json: function (jsonPayload) {
-              var parsed = parseClipPayload(jsonPayload);
-              if (!parsed.payload) {
-                  return failureWithStatus(emitStatus, parsed.error || 'Invalid MIDI clip payload.');
+              return runClipCreation(jsonPayload);
+          },
+          queue_clip_json: function (jsonPayload) {
+              queuedPayload = jsonPayload;
+          },
+          flush_clip_for_track: function (idOrTag, maybeId) {
+              if (queuedPayload === null) {
+                  return null;
               }
-              var apiFactory = typeof host.createLiveApi === 'function'
-                  ? host.createLiveApi
-                  : resolveDefaultLiveApiFactory();
-              if (!apiFactory) {
-                  return failureWithStatus(emitStatus, 'LiveAPI is unavailable in this Max environment.');
-              }
-              var result = createMidiClipOnCurrentTrack(parsed.payload, apiFactory);
-              emitStatus(result.message);
-              return result;
+              var payloadToRun = queuedPayload;
+              queuedPayload = null;
+              var trackId = resolveExplicitTrackId(idOrTag, maybeId);
+              return runClipCreation(payloadToRun, trackId);
           },
       };
   }
-  var defaultLomBridge = createTonnetzLomBridge();
-  var globalScope = getGlobalScope();
-  globalScope.__TonnetzM4lLom = {
-      createTonnetzLomBridge: createTonnetzLomBridge,
-      createMidiClipOnCurrentTrack: createMidiClipOnCurrentTrack,
-      buildClipNoteDictionary: buildClipNoteDictionary,
-      create_clip_json: defaultLomBridge.create_clip_json,
-  };
 
+  exports.buildClipNoteDictionary = buildClipNoteDictionary;
+  exports.createMidiClipOnCurrentTrack = createMidiClipOnCurrentTrack;
   exports.createTonnetzLomBridge = createTonnetzLomBridge;
 
   return exports;
 
 })({});
 
-function create_clip_json(raw) {
-  if (arguments.length > 1) {
-    var parts = [];
-    for (var i = 0; i < arguments.length; i++) {
-      parts.push(String(arguments[i]));
-    }
-    return __TonnetzM4lLom.create_clip_json(parts.join(' '));
+var __tonnetzLomBridgeInstance = null;
+
+function __getTonnetzLomBridge() {
+  if (!__tonnetzLomBridgeInstance) {
+    __tonnetzLomBridgeInstance = __TonnetzLomBundle.createTonnetzLomBridge({
+      outlet: function (idx, args) {
+        if (typeof outlet === 'function') {
+          outlet(idx, args);
+        }
+      },
+      createLiveApi: function (apiPath) {
+        if (typeof LiveAPI === 'function') {
+          return new LiveAPI(apiPath);
+        }
+        return null;
+      }
+    });
   }
-  return __TonnetzM4lLom.create_clip_json(raw);
+  return __tonnetzLomBridgeInstance;
+}
+
+function __joinLomArgs(argsObj, firstArg) {
+  if (argsObj.length > 1) {
+    var parts = [];
+    for (var i = 0; i < argsObj.length; i++) {
+      parts.push(String(argsObj[i]));
+    }
+    return parts.join(' ');
+  }
+  return firstArg;
+}
+
+function create_clip_json(raw) {
+  return __getTonnetzLomBridge().create_clip_json(__joinLomArgs(arguments, raw));
+}
+
+function queue_clip_json(raw) {
+  __getTonnetzLomBridge().queue_clip_json(__joinLomArgs(arguments, raw));
+}
+
+function flush_clip_for_track(idOrTag, maybeId) {
+  return __getTonnetzLomBridge().flush_clip_for_track(idOrTag, maybeId);
 }

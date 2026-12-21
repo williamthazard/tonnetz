@@ -15,32 +15,31 @@ export interface TonnetzLomHost {
 
 export interface TonnetzLomBridge {
   create_clip_json(jsonPayload: unknown): ClipBuildResult;
-}
-
-function getGlobalScope(): Record<string, unknown> {
-  if (typeof globalThis !== 'undefined') {
-    return globalThis as unknown as Record<string, unknown>;
-  }
-  // eslint-disable-next-line no-new-func
-  return Function('return this')() as Record<string, unknown>;
+  queue_clip_json(jsonPayload: unknown): void;
+  flush_clip_for_track(idOrTag: unknown, maybeId?: unknown): ClipBuildResult | null;
 }
 
 function resolveDefaultLiveApiFactory(): LiveApiFactory | null {
-  const g = getGlobalScope();
-  const LiveApiCtor = g.LiveAPI as (new (path: string) => LiveApiLike) | undefined;
-  if (typeof LiveApiCtor !== 'function') {
-    return null;
+  if (typeof globalThis !== 'undefined') {
+    const g = globalThis as unknown as Record<string, unknown>;
+    const LiveApiCtor = g.LiveAPI as (new (path: string) => LiveApiLike) | undefined;
+    if (typeof LiveApiCtor === 'function') {
+      return function createFromGlobalLiveApi(path: string): LiveApiLike {
+        return new LiveApiCtor(path);
+      };
+    }
   }
-  return function createFromGlobalLiveApi(path: string): LiveApiLike {
-    return new LiveApiCtor(path);
-  };
+  return null;
 }
 
 function resolveDefaultOutlet(): ((outletIndex: number, ...args: unknown[]) => void) | undefined {
-  const g = getGlobalScope();
-  return typeof g.outlet === 'function'
-    ? (g.outlet as (outletIndex: number, ...args: unknown[]) => void)
-    : undefined;
+  if (typeof globalThis !== 'undefined') {
+    const g = globalThis as unknown as Record<string, unknown>;
+    if (typeof g.outlet === 'function') {
+      return g.outlet as (outletIndex: number, ...args: unknown[]) => void;
+    }
+  }
+  return undefined;
 }
 
 function failureWithStatus(
@@ -85,8 +84,11 @@ function parseClipPayload(raw: unknown): { payload: ClipCreatePayload | null; er
 /**
  * Creates the Max for Live LOM bridge that parses clip creation JSON payloads,
  * delegates to `createMidiClipOnCurrentTrack`, and emits `['status', result.message]`.
+ * Kept strictly per-instance with zero shared global side effects.
  */
 export function createTonnetzLomBridge(host: TonnetzLomHost = {}): TonnetzLomBridge {
+  let queuedPayload: unknown = null;
+
   function emitStatus(message: string): void {
     const outFn = typeof host.outlet === 'function' ? host.outlet : resolveDefaultOutlet();
     if (typeof outFn === 'function') {
@@ -94,37 +96,66 @@ export function createTonnetzLomBridge(host: TonnetzLomHost = {}): TonnetzLomBri
     }
   }
 
+  function resolveExplicitTrackId(idOrTag: unknown, maybeId?: unknown): number | string | undefined {
+    if (
+      typeof idOrTag === 'string' &&
+      idOrTag.trim().toLowerCase() === 'id' &&
+      maybeId !== undefined
+    ) {
+      return typeof maybeId === 'number' || typeof maybeId === 'string' ? maybeId : undefined;
+    }
+    if (typeof idOrTag === 'number' || typeof idOrTag === 'string') {
+      return idOrTag;
+    }
+    return undefined;
+  }
+
+  function runClipCreation(
+    jsonPayload: unknown,
+    trackId?: number | string
+  ): ClipBuildResult {
+    const parsed = parseClipPayload(jsonPayload);
+    if (!parsed.payload) {
+      return failureWithStatus(emitStatus, parsed.error || 'Invalid MIDI clip payload.');
+    }
+
+    const apiFactory =
+      typeof host.createLiveApi === 'function'
+        ? host.createLiveApi
+        : resolveDefaultLiveApiFactory();
+
+    if (!apiFactory) {
+      return failureWithStatus(
+        emitStatus,
+        'LiveAPI is unavailable in this Max environment.'
+      );
+    }
+
+    const result =
+      trackId !== undefined
+        ? createMidiClipOnCurrentTrack(parsed.payload, apiFactory, { trackId })
+        : createMidiClipOnCurrentTrack(parsed.payload, apiFactory);
+    emitStatus(result.message);
+    return result;
+  }
+
   return {
     create_clip_json(jsonPayload: unknown): ClipBuildResult {
-      const parsed = parseClipPayload(jsonPayload);
-      if (!parsed.payload) {
-        return failureWithStatus(emitStatus, parsed.error || 'Invalid MIDI clip payload.');
+      return runClipCreation(jsonPayload);
+    },
+    queue_clip_json(jsonPayload: unknown): void {
+      queuedPayload = jsonPayload;
+    },
+    flush_clip_for_track(idOrTag: unknown, maybeId?: unknown): ClipBuildResult | null {
+      if (queuedPayload === null) {
+        return null;
       }
-
-      const apiFactory =
-        typeof host.createLiveApi === 'function'
-          ? host.createLiveApi
-          : resolveDefaultLiveApiFactory();
-
-      if (!apiFactory) {
-        return failureWithStatus(
-          emitStatus,
-          'LiveAPI is unavailable in this Max environment.'
-        );
-      }
-
-      const result = createMidiClipOnCurrentTrack(parsed.payload, apiFactory);
-      emitStatus(result.message);
-      return result;
+      const payloadToRun = queuedPayload;
+      queuedPayload = null;
+      const trackId = resolveExplicitTrackId(idOrTag, maybeId);
+      return runClipCreation(payloadToRun, trackId);
     },
   };
 }
 
-const defaultLomBridge = createTonnetzLomBridge();
-const globalScope = getGlobalScope();
-globalScope.__TonnetzM4lLom = {
-  createTonnetzLomBridge,
-  createMidiClipOnCurrentTrack,
-  buildClipNoteDictionary,
-  create_clip_json: defaultLomBridge.create_clip_json,
-};
+export { createMidiClipOnCurrentTrack, buildClipNoteDictionary };

@@ -1,4 +1,4 @@
-import { describe, expect, it } from 'vitest';
+import { describe, expect, it, vi } from 'vitest';
 import { decodeM4lState, encodeM4lState } from '../midi/progressionCodec';
 import { STARTER_PRESETS } from '../music/presets';
 import { buildTonnetzLattice, voiceMelodyNote } from '../music/tonnetz';
@@ -938,5 +938,48 @@ describe('M4lController', () => {
     expect(endEffects.some((e) => e.type === 'standalone_transport' && e.active === false)).toBe(
       true
     );
+  });
+
+  it('generates distinct unseeded melodies across fresh controller instances and repeated clicks while preserving explicit seeds', () => {
+    try {
+      let randIdx = 0;
+      const randSeq = [0.17, 0.83, 0.53, 0.21, 0.69, 0.37];
+      vi.spyOn(Math, 'random').mockImplementation(() => {
+        const v = randSeq[randIdx % randSeq.length];
+        randIdx += 1;
+        return v;
+      });
+
+      const lead = new M4lController();
+      const bass = new M4lController();
+
+      lead.generateMelody('lyrical');
+      bass.generateMelody('lyrical');
+
+      const leadNotes = lead.getState().melody.map((n) => [n.startBeat, n.durationBeats, n.midi]);
+      const bassNotes = bass.getState().melody.map((n) => [n.startBeat, n.durationBeats, n.midi]);
+      expect(leadNotes.length).toBeGreaterThan(0);
+      expect(bassNotes.length).toBeGreaterThan(0);
+      expect(bassNotes).not.toEqual(leadNotes);
+
+      // Even if Math.random returns a constant value across clicks, repeated clicks must not repeat the exact same melody
+      vi.restoreAllMocks();
+      vi.spyOn(Date, 'now').mockReturnValue(1_700_000_000_999);
+      vi.spyOn(Math, 'random').mockReturnValue(0.25);
+      lead.generateMelody('arpeggio');
+      const arpA = lead.getState().melody.map((n) => [n.startBeat, n.durationBeats, n.midi]);
+      lead.generateMelody('arpeggio');
+      const arpB = lead.getState().melody.map((n) => [n.startBeat, n.durationBeats, n.midi]);
+      expect(arpB).not.toEqual(arpA);
+
+      // Explicit seeds stay strictly deterministic
+      lead.generateMelody('lyrical', 42);
+      bass.generateMelody('lyrical', 42);
+      expect(lead.getState().melody.map((n) => [n.startBeat, n.midi])).toEqual(
+        bass.getState().melody.map((n) => [n.startBeat, n.midi])
+      );
+    } finally {
+      vi.restoreAllMocks();
+    }
   });
 });

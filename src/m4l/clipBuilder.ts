@@ -16,10 +16,15 @@ export interface LiveApiLike {
   readonly id: number | string;
   readonly path?: string;
   readonly unquotedpath?: string;
+  readonly type?: string;
   get(property: string): unknown;
   getcount(property: string): number | number[];
   set(property: string, value: unknown): unknown;
   call(method: string, ...args: unknown[]): unknown;
+}
+
+export interface CreateMidiClipOptions {
+  trackId?: number | string;
 }
 
 export type LiveApiFactory = (path: string) => LiveApiLike;
@@ -180,13 +185,118 @@ export function buildClipNoteDictionary(
   return { notes: mapped };
 }
 
+function normalizeLiveObjectId(value: unknown): number | null {
+  if (typeof value === 'number') {
+    const rounded = Math.floor(value);
+    return isFinite(value) && rounded > 0 ? rounded : null;
+  }
+  if (typeof value === 'string') {
+    const trimmed = stripOuterQuotes(value);
+    if (trimmed.length === 0) {
+      return null;
+    }
+    const stripped =
+      trimmed.slice(0, 3).toLowerCase() === 'id '
+        ? trimmed.slice(3).trim()
+        : trimmed;
+    const match = /^\d+$/.exec(stripped);
+    if (!match) {
+      return null;
+    }
+    const parsed = Number(stripped);
+    return isFinite(parsed) && parsed > 0 ? Math.floor(parsed) : null;
+  }
+  return null;
+}
+
+function parseLiveIdList(raw: unknown): number[] {
+  const ids: number[] = [];
+  if (Array.isArray(raw)) {
+    for (let i = 0; i < raw.length; i++) {
+      const token = raw[i];
+      if (token === 'id') {
+        continue;
+      }
+      const id = normalizeLiveObjectId(token);
+      if (id !== null) {
+        ids.push(id);
+      }
+    }
+    return ids;
+  }
+  if (typeof raw === 'string') {
+    const parts = raw.trim().split(/\s+/);
+    for (let i = 0; i < parts.length; i++) {
+      if (parts[i] === 'id') {
+        continue;
+      }
+      const id = normalizeLiveObjectId(parts[i]);
+      if (id !== null) {
+        ids.push(id);
+      }
+    }
+  }
+  return ids;
+}
+
+function isRackOrNestedContainer(obj: LiveApiLike, objPath: string): boolean {
+  const objType = typeof obj.type === 'string' ? obj.type.trim() : '';
+  if (objType === 'Track') {
+    return false;
+  }
+  if (
+    objType === 'Chain' ||
+    objType === 'DrumChain' ||
+    objType === 'RackDevice' ||
+    objType === 'Device' ||
+    objType === 'MidiEffectDevice' ||
+    objType === 'InstrumentDevice' ||
+    objType === 'AudioEffectDevice' ||
+    objType === 'GroupDevice'
+  ) {
+    return true;
+  }
+  return objPath.indexOf(' chains ') >= 0 || objPath.indexOf(' devices ') >= 0;
+}
+
+function resolveOwningTrack(
+  initialObj: LiveApiLike,
+  initialPath: string,
+  createLiveApi: LiveApiFactory
+): { track: LiveApiLike; trackPath: string } {
+  let current = initialObj;
+  let currentPath = initialPath;
+
+  for (let depth = 0; depth < 8; depth++) {
+    const resolvedPath = resolveLiveApiPath(current, currentPath);
+    if (!isRackOrNestedContainer(current, resolvedPath)) {
+      return { track: current, trackPath: resolvedPath };
+    }
+    const currentId = normalizeLiveObjectId(current.id);
+    const parentPath =
+      currentId !== null ? 'id ' + currentId + ' canonical_parent' : resolvedPath + ' canonical_parent';
+    const parent = createLiveApi(parentPath);
+    if (!isValidLiveApi(parent)) {
+      return { track: current, trackPath: resolvedPath };
+    }
+    current = parent;
+    currentPath = parentPath;
+  }
+
+  return {
+    track: current,
+    trackPath: resolveLiveApiPath(current, currentPath),
+  };
+}
+
 /**
  * Scans Session `clip_slots` on the device's parent track via `LiveAPI` and writes a
  * MIDI clip into the first unoccupied slot without ever throwing.
  */
 export function createMidiClipOnCurrentTrack(
   payload: ClipCreatePayload,
-  createLiveApi: LiveApiFactory
+  createLiveApi: LiveApiFactory,
+  options?: CreateMidiClipOptions
 ): ClipBuildResult {
   const safeTotalBeats =
     payload &&
@@ -225,13 +335,24 @@ export function createMidiClipOnCurrentTrack(
   const clipName = rawName.length > 0 ? rawName : DEFAULT_CLIP_NAME;
 
   try {
-    const track = createLiveApi(TRACK_CANONICAL_PARENT_PATH);
-    if (!isValidLiveApi(track)) {
+    const explicitTrackId = options ? normalizeLiveObjectId(options.trackId) : null;
+    let initialPath =
+      explicitTrackId !== null ? 'id ' + explicitTrackId : TRACK_CANONICAL_PARENT_PATH;
+    let rawTrack = createLiveApi(initialPath);
+    if (!isValidLiveApi(rawTrack) && explicitTrackId !== null) {
+      initialPath = TRACK_CANONICAL_PARENT_PATH;
+      rawTrack = createLiveApi(initialPath);
+    }
+    if (!isValidLiveApi(rawTrack)) {
       return failureResult(
         safeTotalBeats,
         'Could not resolve the hosting Ableton Live track (invalid LiveAPI).'
       );
     }
+
+    const owned = resolveOwningTrack(rawTrack, initialPath, createLiveApi);
+    const track = owned.track;
+    const resolvedTrackPath = owned.trackPath;
 
     const hasMidiInput = normalizeLiveScalar(track.get('has_midi_input'));
     if (hasMidiInput <= 0) {
@@ -241,7 +362,24 @@ export function createMidiClipOnCurrentTrack(
       );
     }
 
-    const slotCount = normalizeLiveCount(track.getcount('clip_slots'));
+    const trackId = normalizeLiveObjectId(track.id);
+    const trackPath =
+      resolvedTrackPath.length > 0
+        ? resolvedTrackPath
+        : trackId !== null
+          ? 'id ' + trackId
+          : TRACK_CANONICAL_PARENT_PATH;
+    const isIdOnlyTrackPath = trackPath.slice(0, 3) === 'id ';
+
+    let slotIds: number[] = [];
+    let slotCount = normalizeLiveCount(track.getcount('clip_slots'));
+    if (slotCount <= 0 || isIdOnlyTrackPath) {
+      slotIds = parseLiveIdList(track.get('clip_slots'));
+      if (slotCount <= 0) {
+        slotCount = slotIds.length;
+      }
+    }
+
     if (slotCount <= 0) {
       return failureResult(
         safeTotalBeats,
@@ -249,12 +387,23 @@ export function createMidiClipOnCurrentTrack(
       );
     }
 
-    const trackPath = resolveLiveApiPath(track, TRACK_CANONICAL_PARENT_PATH);
     let foundValidSlot = false;
 
     for (let i = 0; i < slotCount; i++) {
-      const candidateSlotPath = trackPath + ' clip_slots ' + i;
-      const slot = createLiveApi(candidateSlotPath);
+      let candidateSlotPath =
+        isIdOnlyTrackPath && i < slotIds.length
+          ? 'id ' + slotIds[i]
+          : trackPath + ' clip_slots ' + i;
+      let slot = createLiveApi(candidateSlotPath);
+      if (!isValidLiveApi(slot) && !isIdOnlyTrackPath) {
+        if (slotIds.length === 0) {
+          slotIds = parseLiveIdList(track.get('clip_slots'));
+        }
+        if (i < slotIds.length) {
+          candidateSlotPath = 'id ' + slotIds[i];
+          slot = createLiveApi(candidateSlotPath);
+        }
+      }
       if (!isValidLiveApi(slot)) {
         continue;
       }
@@ -268,7 +417,16 @@ export function createMidiClipOnCurrentTrack(
       slot.call('create_clip', safeTotalBeats);
 
       const resolvedSlotPath = resolveLiveApiPath(slot, candidateSlotPath);
-      const clip = createLiveApi(resolvedSlotPath + ' clip');
+      let clip: LiveApiLike | null = null;
+      if (resolvedSlotPath.length > 0 && resolvedSlotPath.slice(0, 3) !== 'id ') {
+        clip = createLiveApi(resolvedSlotPath + ' clip');
+      }
+      if (!isValidLiveApi(clip)) {
+        const clipIds = parseLiveIdList(slot.get('clip'));
+        if (clipIds.length > 0) {
+          clip = createLiveApi('id ' + clipIds[0]);
+        }
+      }
       if (!isValidLiveApi(clip)) {
         return failureResult(
           safeTotalBeats,

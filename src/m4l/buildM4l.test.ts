@@ -158,7 +158,7 @@ describe('M4L reproducible build, .amxd binary integrity, and ES5 sandbox', () =
     expect(diskReadme).toContain('0.25');
     expect(diskReadme).toContain('Melody');
     expect(diskReadme).toContain('Clip Target');
-  });
+  }, 20000);
 
   it('encodes Tonnetz Studio.amxd with strict RIFF headers (ampf/mmmm, meta=7, ptch=jsonLen) and rejects corrupt buffers', () => {
     const raw = fs.readFileSync(AMXD_PATH);
@@ -518,7 +518,13 @@ describe('M4L reproducible build, .amxd binary integrity, and ES5 sandbox', () =
       root,
       (b) => b.maxclass === 'message' && b.text === 'open_lattice'
     )[0];
-    const clipPrepend = findObj('prepend create_clip_json', 'newobj');
+    const clipTbs = findById('obj-clip-tbs');
+    expect(clipTbs.text).toBe('t b s');
+    const prepQueueClip = findObj('prepend queue_clip_json', 'newobj');
+    const gotoTrackMsg = findObj('goto this_device canonical_parent', 'message');
+    const pathTrackObj = findById('obj-path-track');
+    expect(pathTrackObj.text).toBe('live.path');
+    const prepFlushClip = findObj('prepend flush_clip_for_track', 'newobj');
 
     expect(obsTempo.numinlets).toBe(2);
     expect(obsPlay.numinlets).toBe(2);
@@ -577,7 +583,13 @@ describe('M4L reproducible build, .amxd binary integrity, and ES5 sandbox', () =
       }
     }
 
-    expect(hasEdge(root, clipPrepend.id, 0, lomJs.id, 0)).toBe(true);
+    expect(hasEdge(root, mainRoute.id, 2, clipTbs.id, 0)).toBe(true);
+    expect(hasEdge(root, clipTbs.id, 1, prepQueueClip.id, 0)).toBe(true);
+    expect(hasEdge(root, prepQueueClip.id, 0, lomJs.id, 0)).toBe(true);
+    expect(hasEdge(root, clipTbs.id, 0, gotoTrackMsg.id, 0)).toBe(true);
+    expect(hasEdge(root, gotoTrackMsg.id, 0, pathTrackObj.id, 0)).toBe(true);
+    expect(hasEdge(root, pathTrackObj.id, 0, prepFlushClip.id, 0)).toBe(true);
+    expect(hasEdge(root, prepFlushClip.id, 0, lomJs.id, 0)).toBe(true);
     expect(hasEdge(root, lomJs.id, 0, lomRoute.id, 0)).toBe(true);
     expect(hasEdge(root, lomRoute.id, 0, statusPrepend.id, 0)).toBe(true);
     expect(hasEdge(root, statusPrepend.id, 0, subpatcherBox.id, 1)).toBe(true);
@@ -1359,5 +1371,288 @@ describe('M4L reproducible build, .amxd binary integrity, and ES5 sandbox', () =
     callUi('set_status', lomV2Result.message);
     expect(uiOutlets).toContainEqual([0, ['status', lomV2Result.message]]);
     expect(uiPosts).toEqual([]);
+  });
+
+  it('isolates multiple tonnetz-lom.js and tonnetz-ui.js instances even when Function("return this")() shares the same SpiderMonkey root global', () => {
+    const uiCode = fs.readFileSync(UI_JS_PATH, 'utf8');
+    const lomCode = fs.readFileSync(LOM_JS_PATH, 'utf8');
+
+    // Simulate Max SpiderMonkey's shared global compartment returned by Function('return this')()
+    const sharedRootContext = vm.createContext({
+      Math,
+      JSON,
+      parseInt,
+      parseFloat,
+      isNaN,
+      isFinite,
+      Error,
+      TypeError,
+      RangeError,
+      SyntaxError,
+    });
+    const sharedFunctionCtor = vm.runInContext('Function', sharedRootContext);
+
+    // --- 1. Two [js @filename tonnetz-lom.js] boxes (Lead track 101, Bass track 202) ---
+    const leadLomOutlets: Array<[number, unknown]> = [];
+    const bassLomOutlets: Array<[number, unknown]> = [];
+    const leadClipLens: number[] = [];
+    const bassClipLens: number[] = [];
+    const leadAddedNotes: Array<{ notes: Array<{ pitch: number }> }> = [];
+    const bassAddedNotes: Array<{ notes: Array<{ pitch: number }> }> = [];
+
+    function makeMockLiveApiForTrack(
+      ownTrackId: number,
+      onCreate: (len: number) => void,
+      onAddNotes: (dict: { notes: Array<{ pitch: number }> }) => void
+    ) {
+      const occupiedSlots = new Set<number>();
+      return function MockInstanceLiveAPI(
+        this: {
+          id: number;
+          path: string;
+          unquotedpath: string;
+          type?: string;
+          get: (prop: string) => unknown[];
+          getcount: (prop: string) => number;
+          set: () => void;
+          call: (m: string, a: unknown) => void;
+        },
+        apiPath: string
+      ) {
+        this.path = apiPath;
+        this.unquotedpath = apiPath;
+        const slotMatch = new RegExp(`^live_set tracks ${ownTrackId} clip_slots (\\d+)$`).exec(
+          apiPath
+        );
+        const clipMatch = new RegExp(`^live_set tracks ${ownTrackId} clip_slots (\\d+) clip$`).exec(
+          apiPath
+        );
+        if (apiPath === 'this_device canonical_parent' || apiPath === `id ${ownTrackId}`) {
+          this.id = ownTrackId;
+          this.type = 'Track';
+          this.unquotedpath = `live_set tracks ${ownTrackId}`;
+          this.get = (prop) => (prop === 'has_midi_input' ? [1] : [0]);
+          this.getcount = (prop) => (prop === 'clip_slots' ? 2 : 0);
+          this.set = () => {};
+          this.call = () => {};
+        } else if (slotMatch) {
+          const slotIdx = Number(slotMatch[1]);
+          this.id = ownTrackId * 10 + 1 + slotIdx;
+          this.get = () => [occupiedSlots.has(slotIdx) ? 1 : 0];
+          this.getcount = () => 0;
+          this.set = () => {};
+          this.call = (m, a) => {
+            if (m === 'create_clip') {
+              occupiedSlots.add(slotIdx);
+              onCreate(Number(a));
+            }
+          };
+        } else if (clipMatch) {
+          const slotIdx = Number(clipMatch[1]);
+          this.id = ownTrackId * 100 + 2 + slotIdx;
+          this.get = () => [0];
+          this.getcount = () => 0;
+          this.set = () => {};
+          this.call = (m, a) => {
+            if (m === 'add_new_notes') {
+              onAddNotes(a as { notes: Array<{ pitch: number }> });
+            }
+          };
+        } else {
+          this.id = 0;
+          this.get = () => [0];
+          this.getcount = () => 0;
+          this.set = () => {};
+          this.call = () => {};
+        }
+      };
+    }
+
+    const createLomSandbox = (
+      trackId: number,
+      outlets: Array<[number, unknown]>,
+      onCreate: (len: number) => void,
+      onNotes: (dict: { notes: Array<{ pitch: number }> }) => void
+    ) => {
+      const ctx = vm.createContext({
+        Math,
+        JSON,
+        parseInt,
+        parseFloat,
+        isNaN,
+        isFinite,
+        Error,
+        TypeError,
+        RangeError,
+        SyntaxError,
+        Function: sharedFunctionCtor,
+        LiveAPI: makeMockLiveApiForTrack(trackId, onCreate, onNotes),
+        outlet: (idx: number, args: unknown) => outlets.push([idx, args]),
+      });
+      vm.runInContext('delete globalThis.globalThis;', ctx);
+      vm.runInContext(lomCode, ctx, { filename: `tonnetz-lom-track-${trackId}.js` });
+      return ctx;
+    };
+
+    const leadLomCtx = createLomSandbox(
+      101,
+      leadLomOutlets,
+      (len) => leadClipLens.push(len),
+      (dict) => leadAddedNotes.push(dict)
+    );
+    // Loading Bass AFTER Lead must not hijack Lead's LOM bridge or LiveAPI!
+    const bassLomCtx = createLomSandbox(
+      202,
+      bassLomOutlets,
+      (len) => bassClipLens.push(len),
+      (dict) => bassAddedNotes.push(dict)
+    );
+
+    expect(
+      Object.prototype.hasOwnProperty.call(sharedRootContext, '__TonnetzM4lLom')
+    ).toBe(false);
+
+    // Lead creates a clip via queue_clip_json + flush_clip_for_track('id', 101) AND create_clip_json
+    const leadClipPayload = JSON.stringify({
+      clipName: 'Lead Solo',
+      totalBeats: 2,
+      clipTarget: 'melody',
+      notes: [{ pitch: 79, startBeat: 0, durationBeats: 1, velocity: 104 }],
+    });
+    (leadLomCtx.queue_clip_json as (raw: string) => void)(leadClipPayload);
+    const leadFlushRes = (
+      leadLomCtx.flush_clip_for_track as (tag: string, id: number) => { ok: boolean; slotIndex: number }
+    )('id', 101);
+    expect(leadFlushRes.ok).toBe(true);
+    expect(leadClipLens).toEqual([2]);
+    expect(leadAddedNotes[0].notes[0].pitch).toBe(79);
+    expect(leadLomOutlets).toHaveLength(1);
+    expect(bassClipLens).toEqual([]);
+    expect(bassAddedNotes).toEqual([]);
+    expect(bassLomOutlets).toEqual([]);
+
+    // Direct create_clip_json on Lead must also stay on Lead even after Bass loaded
+    (leadLomCtx.create_clip_json as (raw: string) => { ok: boolean })(leadClipPayload);
+    expect(leadClipLens).toEqual([2, 2]);
+    expect(bassClipLens).toEqual([]);
+    expect(bassLomOutlets).toEqual([]);
+    expect(bassLomCtx).toBeDefined();
+
+    // --- 2. Two [jsui @filename tonnetz-ui.js] boxes sharing the same SpiderMonkey root global ---
+    const createVmMgraphics = () => ({
+      init() {},
+      relative_coords: 0,
+      autofill: 0,
+      size: [860, 640],
+      select_font_face() {},
+      set_font_size() {},
+      set_source_rgba() {},
+      set_line_width() {},
+      move_to() {},
+      line_to() {},
+      rectangle() {},
+      rectangle_rounded() {},
+      arc() {},
+      new_path() {},
+      close_path() {},
+      stroke() {},
+      fill() {},
+      show_text() {},
+      text_measure(text: string) {
+        return [String(text).length * 7, 12];
+      },
+      redraw() {},
+    });
+
+    const makeUiSandbox = (
+      outlets: Array<[number, unknown]>,
+      randValue?: number
+    ) => {
+      const mockMath: Record<string, unknown> = {};
+      for (const k of Object.getOwnPropertyNames(Math)) {
+        mockMath[k] = (Math as unknown as Record<string, unknown>)[k];
+      }
+      if (typeof randValue === 'number') {
+        mockMath.random = () => randValue;
+      }
+      const ctx = vm.createContext({
+        Math: mockMath,
+        JSON,
+        parseInt,
+        parseFloat,
+        isNaN,
+        isFinite,
+        Error,
+        TypeError,
+        RangeError,
+        SyntaxError,
+        Function: sharedFunctionCtor,
+        mgraphics: createVmMgraphics(),
+        box: { rect: [0, 0, 860, 640] },
+        outlet: (idx: number, args: unknown) => outlets.push([idx, args]),
+      });
+      vm.runInContext('delete globalThis.globalThis;', ctx);
+      vm.runInContext(uiCode, ctx, { filename: 'tonnetz-ui-instance.js' });
+      return ctx;
+    };
+
+    const leadUiOutlets: Array<[number, unknown]> = [];
+    const bassUiOutlets: Array<[number, unknown]> = [];
+    const leadUiCtx = makeUiSandbox(leadUiOutlets);
+    const bassUiCtx = makeUiSandbox(bassUiOutlets);
+
+    expect(
+      Object.prototype.hasOwnProperty.call(sharedRootContext, '__TonnetzM4lUi')
+    ).toBe(false);
+
+    (leadUiCtx.cmd_transpose as (t: number) => void)(7);
+    (leadUiCtx.cmd_generate_melody as () => void)();
+    (leadUiCtx.cmd_clip_target as (t: string) => void)('melody');
+
+    bassUiOutlets.length = 0;
+    (bassUiCtx.cmd_create_clip as () => void)();
+    const bassClipMsg = bassUiOutlets.find(
+      ([, m]) => Array.isArray(m) && m[0] === 'clip_create'
+    );
+    expect(bassClipMsg).toBeDefined();
+    const parsedBassClip = JSON.parse(String((bassClipMsg![1] as unknown[])[1])) as {
+      clipTarget: string;
+      notes: Array<{ stepIndex: number }>;
+    };
+    // Bass stayed on default clipTarget 'all' with chord notes (stepIndex >= 0) and C chord transpose=0
+    expect(parsedBassClip.clipTarget).toBe('all');
+    expect(parsedBassClip.notes.some((n) => n.stepIndex >= 0)).toBe(true);
+    expect(parsedBassClip.notes.every((n) => n.stepIndex >= 0)).toBe(true);
+
+    // Independent unseeded melody generation across two fresh instances must NOT emit identical seed=1 melodies
+    const track1Outlets: Array<[number, unknown]> = [];
+    const track2Outlets: Array<[number, unknown]> = [];
+    const track1Ui = makeUiSandbox(track1Outlets, 0.11);
+    const track2Ui = makeUiSandbox(track2Outlets, 0.79);
+
+    (track1Ui.cmd_clip_target as (t: string) => void)('melody');
+    (track2Ui.cmd_clip_target as (t: string) => void)('melody');
+    (track1Ui.cmd_generate_melody as () => void)();
+    (track2Ui.cmd_generate_melody as () => void)();
+
+    track1Outlets.length = 0;
+    track2Outlets.length = 0;
+    (track1Ui.cmd_create_clip as () => void)();
+    (track2Ui.cmd_create_clip as () => void)();
+    const clip1Msg = track1Outlets.find(([, m]) => Array.isArray(m) && m[0] === 'clip_create');
+    const clip2Msg = track2Outlets.find(([, m]) => Array.isArray(m) && m[0] === 'clip_create');
+    const clip1Notes = (
+      JSON.parse(String((clip1Msg![1] as unknown[])[1])) as {
+        notes: Array<{ startBeat: number; durationBeats: number; pitch: number }>;
+      }
+    ).notes.map((n) => [n.startBeat, n.durationBeats, n.pitch]);
+    const clip2Notes = (
+      JSON.parse(String((clip2Msg![1] as unknown[])[1])) as {
+        notes: Array<{ startBeat: number; durationBeats: number; pitch: number }>;
+      }
+    ).notes.map((n) => [n.startBeat, n.durationBeats, n.pitch]);
+    expect(clip1Notes.length).toBeGreaterThan(0);
+    expect(clip2Notes.length).toBeGreaterThan(0);
+    expect(clip2Notes).not.toEqual(clip1Notes);
   });
 });

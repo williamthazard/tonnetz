@@ -1166,7 +1166,7 @@ describe('uiEntry and lomEntry', () => {
     });
 
     const g = globalThis as Record<string, unknown>;
-    expect(g.__TonnetzM4lUi).toBeDefined();
+    expect(Object.prototype.hasOwnProperty.call(g, '__TonnetzM4lUi')).toBe(false);
 
     bridge.paint();
     expect(bridge.getRegions().length).toBeGreaterThan(25);
@@ -1377,7 +1377,7 @@ describe('uiEntry and lomEntry', () => {
     });
 
     const g = globalThis as Record<string, unknown>;
-    expect(g.__TonnetzM4lLom).toBeDefined();
+    expect(Object.prototype.hasOwnProperty.call(g, '__TonnetzM4lLom')).toBe(false);
 
     const result = lom.create_clip_json(
       JSON.stringify({
@@ -1401,6 +1401,104 @@ describe('uiEntry and lomEntry', () => {
     const badResult = lom.create_clip_json('{not-valid-json');
     expect(badResult.ok).toBe(false);
     expect(outletMessages).toEqual([[0, ['status', badResult.message]]]);
+  });
+
+  it('isolates queued payloads across independent createTonnetzLomBridge instances and flushes to explicit live.path track id', () => {
+    const leadOutlets: Array<[number, unknown]> = [];
+    const bassOutlets: Array<[number, unknown]> = [];
+    const leadCreatedClips: number[] = [];
+    const bassCreatedClips: number[] = [];
+    const leadAddedNotes: unknown[] = [];
+
+    const makeTrackApiFactory = (
+      expectedTrackId: number,
+      onCreate: (len: number) => void,
+      onNotes: (dict: unknown) => void
+    ) => {
+      let slotCreated = false;
+      return (apiPath: string) => {
+        if (apiPath === `id ${expectedTrackId}`) {
+          return {
+            id: expectedTrackId,
+            unquotedpath: `live_set tracks ${expectedTrackId}`,
+            get: (prop: string) => (prop === 'has_midi_input' ? [1] : [0]),
+            getcount: (prop: string) => (prop === 'clip_slots' ? 1 : 0),
+            set: () => {},
+            call: () => {},
+          };
+        }
+        if (apiPath === `live_set tracks ${expectedTrackId} clip_slots 0`) {
+          return {
+            id: expectedTrackId * 10 + 1,
+            unquotedpath: apiPath,
+            get: () => [slotCreated ? 1 : 0],
+            getcount: () => 0,
+            set: () => {},
+            call: (m: string, arg: unknown) => {
+              if (m === 'create_clip') {
+                slotCreated = true;
+                onCreate(Number(arg));
+              }
+            },
+          };
+        }
+        if (apiPath === `live_set tracks ${expectedTrackId} clip_slots 0 clip`) {
+          return {
+            id: expectedTrackId * 10 + 2,
+            unquotedpath: apiPath,
+            get: () => [0],
+            getcount: () => 0,
+            set: () => {},
+            call: (m: string, arg: unknown) => {
+              if (m === 'add_new_notes') onNotes(arg);
+            },
+          };
+        }
+        return { id: 0, get: () => [0], getcount: () => 0, set: () => {}, call: () => {} };
+      };
+    };
+
+    const leadBridge = createTonnetzLomBridge({
+      outlet: (idx, msg) => leadOutlets.push([idx, msg]),
+      createLiveApi: makeTrackApiFactory(
+        101,
+        (len) => leadCreatedClips.push(len),
+        (dict) => leadAddedNotes.push(dict)
+      ),
+    });
+    const bassBridge = createTonnetzLomBridge({
+      outlet: (idx, msg) => bassOutlets.push([idx, msg]),
+      createLiveApi: makeTrackApiFactory(
+        202,
+        (len) => bassCreatedClips.push(len),
+        () => {}
+      ),
+    });
+
+    leadBridge.queue_clip_json(
+      JSON.stringify({
+        clipName: 'Lead Melody Clip',
+        totalBeats: 3.5,
+        clipTarget: 'melody',
+        notes: [{ pitch: 76, startBeat: 0.5, durationBeats: 1.5, velocity: 100 }],
+      })
+    );
+
+    // Flushing Bass (empty queue) must be a no-op and must not consume Lead's queue
+    expect(bassBridge.flush_clip_for_track('id', 202)).toBeNull();
+    expect(bassCreatedClips).toEqual([]);
+    expect(bassOutlets).toEqual([]);
+
+    const flushRes = leadBridge.flush_clip_for_track('id', 101);
+    expect(flushRes?.ok).toBe(true);
+    expect(leadCreatedClips).toEqual([3.5]);
+    expect(leadAddedNotes).toHaveLength(1);
+    expect(leadOutlets).toEqual([[0, ['status', flushRes!.message]]]);
+    expect(bassCreatedClips).toEqual([]);
+    expect(bassOutlets).toEqual([]);
+
+    // Queue is consumed after flush
+    expect(leadBridge.flush_clip_for_track('id', 101)).toBeNull();
   });
 
   it('tracks step strip pagination in uiEntry, auto-scrolls on add/duplicate, and re-clamps on remove/clear/restore', () => {

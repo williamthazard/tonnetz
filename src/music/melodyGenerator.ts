@@ -26,6 +26,83 @@ export function mulberry32(seed: number): () => number {
   };
 }
 
+/**
+ * Draws a fresh positive 31-bit integer seed (`1..0x7fffffff`) using time + `Math.random()`
+ * in pure ES5, guaranteed distinct from `previousSeed` when supplied.
+ */
+export function createRandomMelodySeed(previousSeed?: number): number {
+  const nowBits =
+    typeof Date !== 'undefined' && typeof Date.now === 'function'
+      ? Math.floor(Date.now()) >>> 0
+      : 0x1234567;
+  const randA =
+    typeof Math !== 'undefined' && typeof Math.random === 'function'
+      ? Math.floor(Math.random() * 0x7fffffff) >>> 0
+      : 0x2468ace;
+  const randB =
+    typeof Math !== 'undefined' && typeof Math.random === 'function'
+      ? Math.floor(Math.random() * 0x7fffffff) >>> 0
+      : 0x13579bd;
+  const mixed =
+    (imul32(nowBits ^ randA, 0x9e3779b1) ^ imul32(randB ^ (nowBits >>> 7), 0x85ebca6b)) &
+    0x7fffffff;
+  let candidate = mixed > 0 ? mixed : 1;
+
+  if (typeof previousSeed === 'number' && isFinite(previousSeed)) {
+    const prev = Math.floor(previousSeed) & 0x7fffffff;
+    if (candidate === prev) {
+      candidate = candidate >= 0x7fffffff ? 1 : candidate + 1;
+    }
+  }
+  return candidate;
+}
+
+function haveIdenticalMelodyPitchesAndTimings(
+  a: readonly MelodyNote[],
+  b: readonly MelodyNote[]
+): boolean {
+  if (a.length !== b.length) {
+    return false;
+  }
+  for (let i = 0; i < a.length; i++) {
+    if (
+      a[i].startBeat !== b[i].startBeat ||
+      a[i].durationBeats !== b[i].durationBeats ||
+      a[i].midi !== b[i].midi
+    ) {
+      return false;
+    }
+  }
+  return true;
+}
+
+/**
+ * Generates an unseeded melody distinct from `currentMelody` across fresh instances
+ * and repeated clicks (retrying up to 3 times before advancing seed on collision).
+ */
+export function generateDistinctRandomMelody(
+  progression: Progression,
+  style: MelodyStyle,
+  currentMelody: readonly MelodyNote[],
+  previousSeed?: number
+): { seed: number; notes: MelodyNote[] } {
+  let seed = createRandomMelodySeed(previousSeed);
+  let notes = generateMelodyForProgression(progression, style, seed);
+  let attempts = 0;
+
+  while (
+    currentMelody.length > 0 &&
+    haveIdenticalMelodyPitchesAndTimings(notes, currentMelody) &&
+    attempts < 3
+  ) {
+    attempts += 1;
+    seed = createRandomMelodySeed(seed);
+    notes = generateMelodyForProgression(progression, style, seed);
+  }
+
+  return { seed, notes };
+}
+
 function getStyleSalt(style: MelodyStyle): number {
   switch (style) {
     case 'lyrical':
